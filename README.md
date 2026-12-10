@@ -1,104 +1,82 @@
-# Leone Marcos | Desenvolvimento Web e Engenharia de IA
+# MCP Automation Toolkit
 
-Estudante de **Engenharia de Software na Uninter**, com **89% do curso concluído** e previsão de formatura no **fim de 2027**. Moro em **São Gotardo, MG**, e busco **estágio 100% remoto em desenvolvimento web com IA ou Engenharia de IA**.
+> **Demo: Issue Brief.** Transforme um backlog de issues em até três recomendações com prioridade, evidência citada e próximo passo. O agente usa um servidor MCP real e não altera nenhuma issue.
 
-[Site pessoal](https://leonemarcos.com) · [GitHub](https://github.com/LeoneMarcos) · [LinkedIn](https://br.linkedin.com/in/leone-marcos/pt) · [E-mail](mailto:leone77marcos@gmail.com)
+Quando o backlog cresce, o trabalho não é só resumir: é decidir o que merece atenção e mostrar por quê. Nesta demo, o agente lê um snapshot local via MCP. A aplicação só aceita recomendações sobre issues abertas que foram consultadas, com uma citação literal do corpo da issue.
 
-**Por onde começar:** [Lume](#lume) para orquestração de agentes, [Norvain](#norvain) para uma demo jogável ou [projetos para clientes](#projetos-para-clientes) para entregas reais. [Formação e notas](#desempenho-acadêmico) · [English summary](#english-summary)
+## Rodar em um minuto
 
-## Projetos
+Pré-requisitos: **Python 3.11 ou 3.12** e [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-### Lume
+```bash
+uv sync --locked
+uv run --locked issue-brief examples/issues.json
+uv run --locked issue-brief examples/issues.json --format json
+```
 
-**Problema:** executar tarefas com diferentes agentes de IA sem refazer a configuração a cada troca de ferramenta nem depender de um único computador.
+A primeira instalação baixa dependências. Depois disso, a demo funciona sem rede e sem chave (`uv run --offline --locked issue-brief examples/issues.json`). O modo padrão usa respostas determinísticas no lugar do modelo, mas **o processo servidor e as chamadas MCP são reais**. A amostra é fictícia e vem com bugs, melhorias e uma issue encerrada.
 
-**Stack:** MCP (Model Context Protocol), skills reutilizáveis, automação de navegador e desktop, GitHub Actions, Cloudflare e Firebase.
+Trecho de uma execução:
 
-**O que construí:** um harness próprio, agnóstico de provedor, que separa planejamento e execução. Os agentes compartilham instruções e ferramentas, mas podem trabalhar em VMs distintas. O fluxo usa GitHub Actions para automação de builds e serviços como Cloudflare e Firebase para publicação e distribuição, conforme o projeto.
+```text
+## #12 · high
+- Summary: CSV export fails for an empty date range
+- Evidence (#12): The export button returns an error whenever the chosen date range has zero events.
+  (...)
+- Next step: Confirm impact and reproduce using a minimal local fixture.
+```
 
-**Resultado:** consigo trocar o agente responsável sem reconstruir o processo e deixar etapas compatíveis rodando na nuvem sem depender do meu PC.
+Para usar outro conjunto de dados, crie um JSON com a mesma estrutura de [examples/issues.json](examples/issues.json). Os campos são `id` (inteiro positivo e único), `title`, `body`, `labels` (opcional) e `state` (opcional, `open` por padrão). Limites: 40 issues, 4.000 caracteres por corpo e 256 KiB por snapshot. Nesta versão, a importação é por arquivo; não há sincronização com o GitHub.
 
-### Norvain
+## Rodar com um LLM local
 
-**Problema:** entregar um RPG de ação 3D que rode no navegador e ofereça suporte a teclado, controle e toque.
+Em uma máquina com [Ollama](https://docs.ollama.com/) instalado e em execução:
 
-**Stack:** TypeScript, Vite e Babylon.js.
+```bash
+ollama pull qwen3:4b
+uv run --locked issue-brief examples/issues.json --backend ollama
+```
 
-**O que construí:** um loop jogável completo, com exploração, combate e encontro de chefe. A direção de arte usa voxel em placas, com assets 3D procedurais e animações de movimento, pulo e corrida.
+O modelo precisa suportar [tool calling](https://docs.ollama.com/capabilities/tool-calling) e [saída estruturada](https://docs.ollama.com/capabilities/structured-outputs). O padrão é `qwen3:4b`. Para trocar o modelo ou a porta, use as variáveis do [`.env.example`](.env.example). O cliente conecta somente em loopback, sem proxy nem redirecionamento. Use um modelo instalado que rode localmente; não exponha o Ollama à rede para esta demo.
 
-**Resultado:** [versão jogável publicada na web](https://norvain.leonemarcos.workers.dev/). O jogo está em preparação para publicação na Poki; ainda não foi publicado na plataforma.
+## Arquitetura
 
-### TCC: PWA de bem-estar com gamificação
+```text
+CLI → agente ── stdio (MCP) ──→ servidor → snapshot JSON
+        │
+        ├─ mock offline ou Ollama local
+        └─ validação das evidências → relatório Markdown ou JSON
+```
 
-**Título:** Desenvolvimento de uma aplicação web progressiva (PWA) para acompanhamento do bem-estar com gamificação.
+1. O cliente inicia o servidor pelo [SDK Python de MCP](https://py.sdk.modelcontextprotocol.io/) e descobre os schemas de ferramentas com `tools/list`.
+2. O modelo escolhe entre **`list_issues`** (lista títulos e rótulos, com filtro por estado e busca) e **`get_issue`** (carrega o relato completo de um ID). O cliente executa as chamadas via MCP e devolve as respostas ao modelo.
+3. O modelo propõe até três recomendações. O código rejeita IDs repetidos, issues fechadas ou não consultadas e citações que não constam literalmente no relato.
+4. A CLI imprime o resultado; não modifica o snapshot, não executa comandos sugeridos pelo modelo e não escreve no GitHub.
 
-**Problema:** facilitar o registro recorrente de bem-estar e a revisão do histórico.
+O texto de uma issue é tratado como dado não confiável. O agente permite apenas duas ferramentas de leitura, com até quatro rodadas e dez chamadas. Validar a citação prova que ela está no relato, não que o relato seja verdadeiro ou que a prioridade esteja correta. O relatório é para revisão humana.
 
-**Tecnologia e métodos:** PWA, Clean Architecture e framework de gamificação Octalysis.
+### Estrutura
 
-**O que construí:** uma aplicação web com registro de humor, histórico e visualizações da evolução ao longo do tempo. Estruturei a aplicação com Clean Architecture e usei Octalysis como referência para o desenho da gamificação.
+| Caminho | Papel |
+| --- | --- |
+| `src/issue_brief/server.py` | Servidor MCP e ferramentas de consulta |
+| `src/issue_brief/agent.py` | Descoberta e chamada de ferramentas, com limites |
+| `src/issue_brief/model.py` | Adaptadores offline e Ollama |
+| `src/issue_brief/domain.py` | Validação do snapshot, relatório e evidências |
+| `src/issue_brief/cli.py` | Entrada e saída da demo |
+| `examples/` · `tests/` | Dados fictícios e testes automatizados |
 
-**Resultado:** TCC avaliado com **nota 100**, sob orientação de **Allan Christian Krainski Ferrari**.
+## Verificações
 
-### Projetos para clientes
+```bash
+uv run --locked ruff format --check .
+uv run --locked ruff check .
+uv run --locked mypy
+uv run --locked pytest -q
+```
 
-#### Empire Eagle Construction (EUA)
+O GitHub Actions roda essas verificações e a CLI offline no Python 3.11 e 3.12. Os testes percorrem o subprocesso MCP real, verificam limites e rejeições e exercitam o contrato HTTP do Ollama com um transporte simulado. O CI não baixa pesos de modelos.
 
-**Problema:** apresentar serviços de reforma residencial e facilitar pedidos de orçamento.
+## Autor
 
-**Stack:** React, TypeScript e Cloudflare Pages.
-
-**O que construí:** um site institucional responsivo com serviços, galeria de projetos e formulário que encaminha o pedido de orçamento ao WhatsApp.
-
-**Resultado:** [site publicado](https://empireeagleconstruction.com/), com um caminho direto da consulta aos serviços ao pedido de orçamento.
-
-#### L’ESSERE
-
-**Problema:** organizar a vitrine digital de uma marca em uma plataforma de e-commerce que o cliente pudesse administrar.
-
-**Plataforma:** Nuvemshop.
-
-**O que construí:** configurei a loja e organizei a apresentação do catálogo e a navegação da vitrine.
-
-**Resultado:** loja entregue na Nuvemshop, com catálogo navegável e administrável pela plataforma.
-
-### Portfólio pessoal
-
-**Problema:** reunir projetos, experiências e contatos em um endereço que funcione bem em desktop e celular.
-
-**Stack:** React, TypeScript, Playwright e GitHub Actions.
-
-**O que construí:** um site bilíngue e responsivo, com páginas de apresentação e testes automatizados executados na integração contínua.
-
-**Resultado:** [leonemarcos.com](https://leonemarcos.com) publicado, com CI verificando fluxos do site a cada mudança.
-
-## Desempenho acadêmico
-
-**Engenharia de Software · Uninter**  
-Resumo do histórico acadêmico: **50 disciplinas aprovadas**, **média calculada de 91,8/100**, **14 notas 100** e **36 notas iguais ou superiores a 90**.
-
-| Disciplina | Nota |
-| --- | ---: |
-| Programação I | 100 |
-| Programação II | 100 |
-| DevOps | 100 |
-| Métodos Ágeis | 100 |
-| Arquitetura de Sistemas | 98 |
-| Machine Learning | 97 |
-| Inteligência Artificial | 97 |
-
-## Código e demonstrações
-
-Este repositório é uma vitrine. Os códigos completos ficam em **repositórios privados para proteger a propriedade intelectual**. Posso apresentar código e demonstrações em entrevista técnica. O acesso a repositórios específicos pode ser compartilhado mediante solicitação da empresa, conforme as permissões do projeto.
-
-## English summary
-
-I’m a Software Engineering student at Uninter in Brazil (89% complete, expected graduation in late 2027), seeking a **fully remote internship in web development with AI or AI engineering**.
-
-- **Lume:** a provider-agnostic AI agent harness with MCP, reusable skills, browser and desktop automation, and cloud-based execution.
-- **Norvain:** a [playable web action RPG](https://norvain.leonemarcos.workers.dev/) built with TypeScript, Vite, and Babylon.js and being prepared for Poki.
-- **Capstone:** a gamified well-being PWA, graded **100/100**.
-- **Client work:** an institutional website for a US construction business and a Nuvemshop storefront.
-- **Personal website:** [leonemarcos.com](https://leonemarcos.com), built with React and TypeScript, with automated tests and CI.
-
-Full source code is private. Code walkthroughs and demos are available during technical interviews, and repository access may be shared upon request where permitted.
+Leone Marcos · [Site](https://leonemarcos.com/) · [GitHub](https://github.com/LeoneMarcos)

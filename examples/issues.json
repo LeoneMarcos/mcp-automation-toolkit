@@ -1,0 +1,35 @@
+{
+  "issues": [
+    {
+      "id": 12,
+      "title": "CSV export fails for an empty date range",
+      "body": "The export button returns an error whenever the chosen date range has zero events. A CSV with headers only would let the scheduled import continue.",
+      "labels": ["bug", "blocking"]
+    },
+    {
+      "id": 17,
+      "title": "Saving a renamed board resets its selected filter",
+      "body": "Renaming a board while the archived filter is active resets the filter to All after saving. The filter should stay active.",
+      "labels": ["bug"]
+    },
+    {
+      "id": 22,
+      "title": "Clarify timezone in the weekly digest",
+      "body": "The weekly digest shows a time but does not specify its timezone. Add an explicit timezone to the timestamp.",
+      "labels": ["enhancement"]
+    },
+    {
+      "id": 31,
+      "title": "Improve empty-state illustration",
+      "body": "The empty board uses a generic icon. Explore an illustration that matches the other onboarding screens.",
+      "labels": ["design"]
+    },
+    {
+      "id": 44,
+      "title": "Correct column count on mobile",
+      "body": "This issue was fixed by the previous layout release.",
+      "labels": ["bug"],
+      "state": "closed"
+    }
+  ]
+}
