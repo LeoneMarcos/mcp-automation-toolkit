@@ -3,13 +3,13 @@
 import asyncio
 import json
 import sys
-from pathlib import Path
 from time import perf_counter
 
 from mcp import Client, StdioServerParameters
 
 from .domain import MAX_CALLS, Issue, Report, check_report
 from .model import ChatModel, Message, ToolCall
+from .store import DATABASE_ENV, PostgresSource, Source
 from .trace import TOOLS, ToolTrace
 
 MAX_ROUNDS = 4
@@ -26,10 +26,18 @@ whose bodies you read. Each evidence field must be a short, verbatim substring o
 body. Summarize and give one concrete next step. If there are none, return an empty list."""
 
 
-async def triage(snapshot: Path, model: ChatModel, *, trace: ToolTrace | None = None) -> Report:
-    server = StdioServerParameters(
-        command=sys.executable, args=["-m", "issue_brief.server", str(snapshot.resolve())]
-    )
+def server_parameters(source: Source) -> StdioServerParameters:
+    base = [sys.executable, "-m", "issue_brief.server"]
+    if isinstance(source, PostgresSource):
+        # The URL travels by environment, never by argv, so it stays out of the process list.
+        return StdioServerParameters(
+            command=base[0], args=[*base[1:], "--postgres"], env={DATABASE_ENV: source.url}
+        )
+    return StdioServerParameters(command=base[0], args=[*base[1:], str(source.resolve())])
+
+
+async def triage(source: Source, model: ChatModel, *, trace: ToolTrace | None = None) -> Report:
+    server = server_parameters(source)
     messages = [Message(role="system", content=SYSTEM), Message(role="user", content="Triage now.")]
     inspected: dict[int, Issue] = {}
     remaining = MAX_CALLS
@@ -71,6 +79,13 @@ async def triage(snapshot: Path, model: ChatModel, *, trace: ToolTrace | None = 
         reject_unexecuted(trace, round_number + 1, final.tool_calls, "final_tools_forbidden")
         raise ValueError("Final report must not request tools.")
     return check_report(Report.model_validate_json(final.content), inspected)
+
+
+def leaf_errors(error: BaseException) -> list[BaseException]:
+    """Flatten the exception groups that the MCP client's task groups raise."""
+    if isinstance(error, BaseExceptionGroup):
+        return [leaf for item in error.exceptions for leaf in leaf_errors(item)]
+    return [error]
 
 
 def reject_unexecuted(
