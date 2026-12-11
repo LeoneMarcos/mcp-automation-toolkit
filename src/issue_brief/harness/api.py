@@ -3,6 +3,7 @@
 import logging
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
@@ -25,6 +26,7 @@ from .workspace import Workspace, WorkspaceError
 
 log = logging.getLogger("issue_brief.harness.api")
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+MAX_SCHEDULES = 20
 
 
 class NewMission(StrictModel):
@@ -41,6 +43,19 @@ class Answers(StrictModel):
 class Approval(StrictModel):
     call_id: Annotated[str, Field(max_length=40)]
     plan_hash: Annotated[str, Field(max_length=40)]
+
+
+class NewSchedule(StrictModel):
+    mission: Annotated[str, Field(min_length=1, max_length=4000)]
+    every_minutes: Annotated[int, Field(ge=1, le=7 * 24 * 60, strict=True)]
+    start_in_minutes: Annotated[int, Field(ge=0, le=7 * 24 * 60, strict=True)] | None = None
+    backend: Backend | None = None
+    model: Annotated[str, Field(max_length=100)] = ""
+    effort: Effort | None = None
+
+
+class Instructions(StrictModel):
+    text: Annotated[str, Field(max_length=4000)]
 
 
 class Revision(StrictModel):
@@ -95,7 +110,72 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
             "lmstudio_model": s.lmstudio_model,
             "commands": list(s.allowed_commands),
             "issues": s.issues is not None,
+            "state": s.state_backend,
+            "worker": harness.has_lease,
+            "notify": list(s.notify_kinds),
+            "min_schedule_minutes": s.min_schedule_minutes,
         }
+
+    @app.get("/harness/notifications", dependencies=read)
+    async def notifications(after: int = 0, unseen: bool = False) -> dict[str, object]:
+        items = await harness.state.feed(after, 50, unseen_only=unseen)
+        return {
+            "messages": [m.model_dump(mode="json") for m in items],
+            "next": items[-1].id if items else after,
+        }
+
+    @app.post("/harness/notifications/{nid}/seen", dependencies=write, status_code=202)
+    async def seen(nid: int) -> dict[str, str]:
+        await harness.state.mark_seen(nid)
+        return {"status": "accepted"}
+
+    @app.get("/harness/schedules", dependencies=read)
+    async def schedules() -> list[dict[str, object]]:
+        return [s.model_dump(mode="json") for s in await harness.state.schedules()]
+
+    @app.post("/harness/schedules", dependencies=write, status_code=201)
+    async def add_schedule(body: NewSchedule) -> dict[str, object]:
+        minimum = harness.settings.min_schedule_minutes
+        if body.every_minutes < minimum:
+            raise HTTPException(422, f"A schedule runs at most every {minimum} minutes.")
+        if len(await harness.state.schedules()) >= MAX_SCHEDULES:
+            raise HTTPException(409, f"At most {MAX_SCHEDULES} active schedules.")
+        start = body.every_minutes if body.start_in_minutes is None else body.start_in_minutes
+        schedule_id = secrets.token_hex(6)
+        await harness.state.add_schedule(
+            schedule_id,
+            body.mission.strip(),
+            body.backend or harness.settings.backend,
+            body.model.strip(),
+            body.effort or harness.settings.effort,
+            body.every_minutes * 60,
+            time.time() + start * 60,
+        )
+        created = await harness.state.schedule(schedule_id)
+        assert created is not None
+        return created.model_dump(mode="json")
+
+    @app.delete("/harness/schedules/{sid}", dependencies=write)
+    async def remove_schedule(sid: str) -> dict[str, str]:
+        if not await harness.state.cancel_schedule(sid):
+            raise HTTPException(404, "Unknown or already cancelled schedule.")
+        return {"status": "cancelled"}
+
+    @app.get("/harness/memory", dependencies=read)
+    async def memory() -> dict[str, object]:
+        m = harness.memory
+        index = m.index_path.read_text("utf-8") if m.index_path.is_file() else ""
+        return {
+            "instructions": m.instructions(),
+            "index": index,
+            "notes": m.note_names(),
+            "reported": m.reported_tail(),
+        }
+
+    @app.put("/harness/memory/instructions", dependencies=write)
+    async def set_instructions(body: Instructions) -> dict[str, str]:
+        harness.memory.set_instructions(body.text)
+        return {"status": "saved"}
 
     @app.get("/harness/models/{backend}", dependencies=read)
     async def models(backend: Backend) -> dict[str, object]:

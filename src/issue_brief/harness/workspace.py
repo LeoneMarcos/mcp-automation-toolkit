@@ -36,7 +36,28 @@ def safe_relative(path: str) -> str:
         raise WorkspaceError("Paths may not leave the workspace ('..').")
     if os.name == "nt" and ":" in path:
         raise WorkspaceError("':' is not allowed in workspace paths.")
+    for part in (*posix.parts, *windows.parts):
+        if part.split(".")[0].lower() in RESERVED or part != part.rstrip(". "):
+            raise WorkspaceError(f"'{part}' is not a usable file name on every platform.")
     return path
+
+
+RESERVED = {
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    *(f"com{n}" for n in range(1, 10)),
+    *(f"lpt{n}" for n in range(1, 10)),
+}
+
+
+def split_command(command: str, windows: bool | None = None) -> list[str]:
+    """shlex splitting that keeps backslashes on Windows, where they are path separators."""
+    if not (os.name == "nt" if windows is None else windows):
+        return shlex.split(command)
+    tokens = shlex.split(command, posix=False)
+    return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
 
 
 def looks_like_path(token: str) -> bool:
@@ -51,7 +72,7 @@ def looks_like_path(token: str) -> bool:
 def parse_command(command: str, allowed: frozenset[str]) -> list[str]:
     """Split without a shell and accept only an allowlisted bare program name."""
     try:
-        argv = shlex.split(command)
+        argv = split_command(command)
     except ValueError as error:
         raise WorkspaceError(f"Cannot parse the command: {error}") from None
     if not argv:

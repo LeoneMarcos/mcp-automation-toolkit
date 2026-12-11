@@ -1,10 +1,10 @@
-"""Event inbox seam. Phase 1 keeps it in memory; the durable table plugs in behind the protocol.
+"""Inbox event shape and the protocol the worker reads. The durable tables live in `durable.py`.
 
-Every outside action (answers, approval, revision, cancel) is an event with a dedupe key, handled
-by one worker. HTTP handlers only append and return, so a slow run never blocks a request.
+Every outside action (answers, approval, revision, cancel) and every timer firing is an event with
+a dedupe key, handled by one worker. HTTP handlers only append and return, so a slow run never
+blocks a request, and the inbox rows (not memory) are the source of truth.
 """
 
-import asyncio
 from typing import Literal, Protocol
 
 from ..domain import StrictModel
@@ -15,7 +15,10 @@ EventType = Literal[
     "approval.granted",
     "plan.revision_requested",
     "mission.cancelled",
+    "timer.followup",
+    "timer.schedule",
 ]
+NO_MISSION = "-"  # events that belong to a timer, not to a mission
 
 
 class InboxEvent(StrictModel):
@@ -23,6 +26,7 @@ class InboxEvent(StrictModel):
     mission_id: str
     dedupe_key: str
     payload: dict[str, object] = {}
+    id: int = 0  # assigned by the durable inbox
 
 
 class Inbox(Protocol):
@@ -30,31 +34,12 @@ class Inbox(Protocol):
         """Append the event. False means it was a duplicate and was dropped."""
         ...
 
-    async def get(self) -> InboxEvent: ...
+    async def get(self) -> InboxEvent:
+        """Wait for the next pending event and claim it (at-least-once delivery)."""
+        ...
 
     async def done(self, event: InboxEvent) -> None: ...
 
+    async def fail(self, event: InboxEvent, error: str) -> None: ...
+
     async def idle(self) -> None: ...
-
-
-class MemoryInbox:
-    def __init__(self) -> None:
-        self.queue: asyncio.Queue[InboxEvent] = asyncio.Queue()
-        self.seen: set[tuple[str, str]] = set()
-
-    async def put(self, event: InboxEvent) -> bool:
-        key = (event.mission_id, event.dedupe_key)
-        if key in self.seen:
-            return False
-        self.seen.add(key)
-        await self.queue.put(event)
-        return True
-
-    async def get(self) -> InboxEvent:
-        return await self.queue.get()
-
-    async def done(self, event: InboxEvent) -> None:
-        self.queue.task_done()
-
-    async def idle(self) -> None:
-        await self.queue.join()

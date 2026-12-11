@@ -35,12 +35,20 @@
           border-radius:8px; padding:8px; white-space:pre-wrap; }
   pre.file { max-height:300px; overflow:auto; background:var(--bg); padding:8px; border-radius:8px; white-space:pre-wrap; }
   .hidden { display:none; } .err { color:var(--bad); margin-top:8px; }
+  details { margin:14px 0; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 16px; }
+  summary { cursor:pointer; font-weight:600; } .badge { background:var(--bad); color:#fff; border-radius:99px; padding:0 8px; font-size:12px; margin-left:6px; }
+  .note { border-top:1px solid var(--line); padding:8px 0; } .note:first-of-type { border-top:0; }
+  .note button { padding:2px 10px; margin-top:4px; }
 </style>
 </head>
 <body>
 <main>
   <h1>Mini harness local</h1>
   <p class="sub">Escopo → plano → <b>sua aprovação</b> → execução numa pasta isolada → validação final. Tudo roda nesta máquina.</p>
+
+  <details id="inbox"><summary>Avisos <span id="badge" class="badge hidden">0</span></summary>
+    <div id="notes"><span class="muted">Nada novo. Só chegam avisos de decisão (plano, perguntas) e de resultado final.</span></div>
+    <div class="bar"><button class="ghost" id="desktop">Ativar avisos do navegador</button><span id="desktopNote" class="muted"></span></div></details>
 
   <section id="start">
     <h2>Missão</h2>
@@ -79,7 +87,20 @@
 
   <section id="result" class="hidden"><h2>Validação final</h2><div id="validation"></div>
     <h2 style="margin-top:14px">Arquivos do workspace</h2><div id="files"></div><pre id="fileView" class="file hidden"></pre></section>
+<details id="settings"><summary>Instruções permanentes e agendamentos</summary>
+    <label class="small" for="instructions" style="margin-top:10px">Instruções permanentes (lidas no início de toda execução; só você as edita)</label>
+    <textarea id="instructions" placeholder="ex.: responda em português; prefira relatórios curtos"></textarea>
+    <div class="bar"><button class="ghost" id="saveInstr">Salvar instruções</button><span id="instrNote" class="muted"></span></div>
+    <h2 style="margin-top:16px">Missões recorrentes</h2>
+    <p class="muted">Cada execução gera um plano que ainda espera a sua aprovação. Não há execução sem aprovação.</p>
+    <div id="schedules"></div>
+    <label class="small" for="schedMission" style="margin-top:8px">Missão</label>
+    <textarea id="schedMission" style="min-height:60px" placeholder="Usa o modelo e o esforço escolhidos acima"></textarea>
+    <div class="row" style="margin-top:8px"><div><label class="small" for="schedEvery">A cada (minutos)</label><input id="schedEvery" type="number" min="5" value="1440"></div></div>
+    <div class="bar"><button class="ghost" id="addSched">Agendar</button><span id="schedErr" class="err"></span></div>
+  </details>
 </main>
+
 <script>
 const TOKEN = "__HARNESS_TOKEN__";
 const $ = id => document.getElementById(id);
@@ -220,7 +241,41 @@ async function poll() {
   if (m.validations.length) { renderValidation(m); if (done) renderFiles(); }
   if (!done) timer = setTimeout(poll, 1000);
 }
-init();
+// ---- fase 2: avisos, instruções e agendamentos ----
+let lastNote = 0, desktopOk = false;
+async function pollNotes() {
+  try {
+    const r = await api("/notifications?unseen=true&after=0");
+    const box = $("notes"); clear(box);
+    $("badge").textContent = r.messages.length; $("badge").classList.toggle("hidden", !r.messages.length);
+    if (!r.messages.length) box.append(el("span", "Nada novo. Só chegam avisos de decisão (plano, perguntas) e de resultado final.", "muted"));
+    for (const m of r.messages) {
+      const d = el("div", undefined, "note"); d.append(el("b", m.title), el("div", m.body.replace(/\?mission=\w+/, "").trim(), "muted"));
+      const open = el("button", "Abrir missão", "ghost"); open.onclick = async () => { await api("/notifications/" + m.id + "/seen", "POST");
+        mid = m.mission_id; after = 0; lastKey = ""; clear($("log")); history.replaceState(null, "", "?mission=" + mid); poll(); pollNotes(); };
+      const ok = el("button", "Dispensar", "ghost"); ok.style.marginLeft = "6px"; ok.onclick = async () => { await api("/notifications/" + m.id + "/seen", "POST"); pollNotes(); };
+      d.append(open, ok); box.append(d);
+      if (m.id > lastNote) { lastNote = m.id; if (desktopOk && document.hidden) new Notification(m.title, { body: m.body.split("\n")[0] }); }
+    }
+  } catch (e) { /* servidor reiniciando: tenta de novo */ }
+  setTimeout(pollNotes, 4000);
+}
+$("desktop").onclick = async () => { if (!("Notification" in window)) { $("desktopNote").textContent = "Este navegador não suporta."; return; }
+  desktopOk = (await Notification.requestPermission()) === "granted"; $("desktopNote").textContent = desktopOk ? "Ativado" : "Permissão negada"; };
+async function loadSettings() {
+  const m = await api("/memory"); $("instructions").value = m.instructions;
+  const list = await api("/schedules"), box = $("schedules"); clear(box);
+  if (!list.length) box.append(el("span", "Nenhum agendamento.", "muted"));
+  for (const s of list) { const d = el("div", undefined, "note");
+    d.append(el("b", s.mission.slice(0, 90)), el("div", "a cada " + Math.round(s.every_seconds / 60) + " min · próxima: " + new Date(s.next_due * 1000).toLocaleString(), "muted"));
+    const b = el("button", "Cancelar", "ghost"); b.onclick = async () => { await api("/schedules/" + s.id, "DELETE"); loadSettings(); }; d.append(b); box.append(d); }
+}
+$("saveInstr").onclick = async () => { try { await api("/memory/instructions", "PUT", { text: $("instructions").value }); $("instrNote").textContent = "Salvo"; } catch (e) { $("instrNote").textContent = e.message; } };
+$("addSched").onclick = async () => { $("schedErr").textContent = "";
+  try { await api("/schedules", "POST", { mission: $("schedMission").value, every_minutes: parseInt($("schedEvery").value, 10),
+      backend: $("backend").value, model: $("model").value, effort: $("effort").value }); $("schedMission").value = ""; loadSettings(); }
+  catch (e) { $("schedErr").textContent = e.message; } };
+init().then(() => { pollNotes(); loadSettings(); });
 </script>
 </body>
 </html>

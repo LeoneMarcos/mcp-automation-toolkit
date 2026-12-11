@@ -13,6 +13,15 @@ from .tools import Toolbox
 Emit = Callable[[str, dict[str, object]], None]
 MAX_PARALLEL_CALLS = 8
 NOTE_CHARS = 500
+SPENDING = (
+    "Use the time and tokens the work needs. The estimate is a guide for planning, not a "
+    "deadline, and a complete result is worth more than a fast one; if the work is finished "
+    "sooner than estimated, stop there, since unused budget has no value. Stopping too early "
+    "usually looks like one of these: calling a task done without writing the file it names, "
+    "leaving a completion criterion unmet or unchecked, ending a turn with a note about what "
+    "remains instead of doing it, handing back a partial or placeholder result as final, or "
+    "giving up at the first error without finding its cause."
+)
 
 
 @dataclass
@@ -21,10 +30,10 @@ class TaskOutcome:
     stopped: str | None = None  # why a backstop or a cancellation ended the task
 
 
-def system_prompt(mission: Mission, plan: Plan) -> str:
+def system_prompt(mission: Mission, plan: Plan, context: str = "") -> str:
     criteria = "\n".join(f"- [{c.id}] {c.description}" for c in plan.criteria)
     est, lim = plan.estimates, plan.limits
-    return (
+    prompt = (
         "You carry out one mission inside a private workspace folder, using the tools provided.\n\n"
         f"Mission: {mission.text}\nGoal: {plan.goal}\n"
         + (("Assumptions: " + "; ".join(plan.assumptions) + "\n") if plan.assumptions else "")
@@ -36,8 +45,10 @@ def system_prompt(mission: Mission, plan: Plan) -> str:
         f"Skills you can read with load_skill:\n{catalogue()}\n\n"
         f"Time and tokens are real and shown after every tool result. The plan estimated "
         f"{est.seconds}s and {est.tokens:,} tokens; the hard limits ({lim.seconds}s, "
-        f"{lim.tokens:,} tokens, {lim.tool_calls} tool calls) are a safety stop, not a target."
+        f"{lim.tokens:,} tokens, {lim.tool_calls} tool calls) are a safety stop, not a target.\n\n"
+        + SPENDING
     )
+    return f"{prompt}\n\n{context}" if context else prompt
 
 
 def task_prompt(plan: Plan, task: Task, files: list[str], notes: list[str]) -> str:

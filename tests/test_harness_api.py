@@ -12,9 +12,9 @@ TOKEN = "t0ken"
 HEADERS = {"x-harness-token": TOKEN}
 
 
-def with_server(tmp_path: Path, scenario):  # type: ignore[no-untyped-def]
+def with_server(tmp_path: Path, scenario, **changes):  # type: ignore[no-untyped-def]
     harness = Harness(
-        Settings(home=tmp_path / "home", issues=EXAMPLE), llm_factory=offline_factory()
+        Settings(home=tmp_path / "home", issues=EXAMPLE, **changes), llm_factory=offline_factory()
     )
     app = create_harness_app(harness, TOKEN, EXAMPLE)
 
@@ -144,3 +144,56 @@ def test_cancel_endpoint_and_unknown_backend(tmp_path: Path) -> None:
         assert bad.status_code == 422
 
     with_server(tmp_path, scenario)
+
+
+def test_notifications_schedules_and_memory_endpoints(tmp_path: Path) -> None:
+    async def scenario(c: httpx.AsyncClient, h: Harness) -> None:
+        # instructions: the person writes them; writes need the token
+        assert (await c.put("/harness/memory/instructions", json={"text": "x"})).status_code == 403
+        saved = await c.put(
+            "/harness/memory/instructions", json={"text": "Be brief."}, headers=HEADERS
+        )
+        assert (
+            saved.status_code == 200
+            and (await c.get("/harness/memory")).json()["instructions"].strip() == "Be brief."
+        )
+        too_long = await c.put(
+            "/harness/memory/instructions", json={"text": "x" * 5000}, headers=HEADERS
+        )
+        assert too_long.status_code == 422
+
+        # schedules: bounded frequency, token required, cancellable
+        body = {"mission": LONG, "every_minutes": 60, "backend": "offline"}
+        assert (await c.post("/harness/schedules", json=body)).status_code == 403
+        too_often = await c.post(
+            "/harness/schedules", json={**body, "every_minutes": 1}, headers=HEADERS
+        )
+        assert too_often.status_code == 422
+        created = await c.post("/harness/schedules", json=body, headers=HEADERS)
+        assert created.status_code == 201
+        sid = created.json()["id"]
+        assert [s["id"] for s in (await c.get("/harness/schedules")).json()] == [sid]
+        assert (await c.delete(f"/harness/schedules/{sid}")).status_code == 403
+        assert (await c.delete(f"/harness/schedules/{sid}", headers=HEADERS)).status_code == 200
+        assert (await c.get("/harness/schedules")).json() == []
+        assert (await c.delete(f"/harness/schedules/{sid}", headers=HEADERS)).status_code == 404
+
+        # notifications: a plan waiting for approval shows up once, and can be dismissed
+        mid = (
+            await c.post(
+                "/harness/missions", json={"mission": LONG, "backend": "offline"}, headers=HEADERS
+            )
+        ).json()["id"]
+        for _ in range(100):
+            feed = (await c.get("/harness/notifications?unseen=true")).json()["messages"]
+            if feed:
+                break
+            await asyncio.sleep(0.05)
+        assert [m["kind"] for m in feed] == ["approval_needed"] and feed[0]["mission_id"] == mid
+        assert (await c.post(f"/harness/notifications/{feed[0]['id']}/seen")).status_code == 403
+        await c.post(f"/harness/notifications/{feed[0]['id']}/seen", headers=HEADERS)
+        assert (await c.get("/harness/notifications?unseen=true")).json()["messages"] == []
+        config = (await c.get("/harness/config")).json()
+        assert config["state"] == "sqlite" and config["worker"] is True
+
+    with_server(tmp_path, scenario, dispatch_tick=0.05)

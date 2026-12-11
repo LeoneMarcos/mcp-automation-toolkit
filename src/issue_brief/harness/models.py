@@ -242,3 +242,4 @@ class Mission(StrictModel):
     stopped_by: str | None = None
     usage: dict[str, float] = Field(default_factory=dict)
     error: str | None = None
+    schedule_id: str | None = None

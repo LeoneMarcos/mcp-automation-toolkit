@@ -78,7 +78,7 @@ com os números reais da execução.
   tamanho por arquivo (256 KiB) e por workspace (8 MiB).
 - **Comandos:** `run_command` roda **sem shell** (sem pipes/redirecionamentos), com `cwd` no
   workspace, ambiente filtrado (sem suas variáveis; `HOME` aponta para o workspace), lista de
-  programas permitidos, argumentos com caminhos validados, timeout (60 s) e limites de CPU/arquivo no POSIX.
+  programas permitidos (padrão: só `python`/`pytest`), argumentos com caminhos validados, timeout (60 s) e limites de CPU/arquivo no POSIX.
   `python` é sempre o interpretador do próprio harness.
 - **Limite real:** isso **não é um sandbox de SO**. Um programa permitido, como `python`, executa
   código arbitrário com as permissões do seu usuário e pode ler fora da pasta por dentro do
@@ -87,25 +87,60 @@ com os números reais da execução.
 - **UI local:** só aceita `Host` local (contra DNS rebinding); POSTs exigem um token embutido na
   página e `Origin` igual; escuta em `127.0.0.1`. As rotas de triagem antigas seguem sem escrita.
 
-## Costuras para a fase 2 (always-on)
+## Fase 2: a camada always-on
 
-A fase 1 já se organiza como o artigo "Building always-on agents" pede, sem implementar a camada:
+Segue as cinco primitivas do artigo "Building always-on agents", adaptadas ao local. O agente
+continua único e a aprovação do plano continua obrigatória: nada é executado sem ela, nem as
+missões agendadas.
 
-| Primitiva | Costura na fase 1 | Fase 2 |
-| --- | --- | --- |
-| Event inbox | Toda ação externa vira um `InboxEvent` com `dedupe_key`; **um worker** os consome (`inbox.py`, `Harness.work`). A interface `Inbox` tem uma implementação em memória. | Tabela durável no PostgreSQL com a mesma interface, worker único por lock, retomada ao reiniciar |
-| Timers | — | Tabela separada e scheduler que despeja eventos na inbox |
-| Memória | Cada missão grava `memory/progress.md` fora do workspace do agente | Diretório por workspace: instruções, notas, já-reportado, progresso; índice no início de cada run |
-| Permissões | Aprovação do plano é uma *deferred tool call*: a run termina com `pending = approve_plan`; a resposta volta como evento `approval.granted` com o hash do plano | Mesmo padrão sobre a inbox durável; credenciais fora do ambiente do agente |
-| Outbox | Eventos da missão em `events.jsonl` alimentam a UI | Tabela e dispatcher, começando quieto |
+```text
+UI / HTTP ─► INBOX (tabela) ─► 1 worker ─► run (escopo | plano | execução+validação)
+                ▲                              │ grava estado em arquivos, memória e outbox
+SCHEDULER ──────┘ (timers)                     ▼
+                                   OUTBOX (tabela) ─► dispatcher ─► avisos na UI
+```
 
-Estado em `MissionStore` (arquivos hoje); `state.json` é gravado de forma atômica. Missões
-interrompidas por um reinício ficam `failed` na fase 1; na fase 2 serão retomadas.
+| Primitiva | Como funciona aqui |
+| --- | --- |
+| **Inbox** | Tabela `harness_inbox`, a fonte da verdade. Cada ação (respostas, aprovação, revisão, cancelamento, disparo de timer) é um evento com chave de deduplicação única por missão (`UNIQUE (mission_id, dedupe_key)`). O handler HTTP só grava e responde. **Um único worker** processa em ordem, sob um *lease* (`harness_lease`, renovado a cada `lease_ttl/3`): um segundo processo no mesmo banco aceita eventos, mas não trabalha. Ao subir, eventos que um worker morto segurava (`processing`) voltam a `pending` (entrega ao-menos-uma-vez; os handlers são idempotentes). Um evento que falha tenta de novo até 3 vezes. |
+| **Timers** | Tabela separada `harness_timers`. *Follow-up*: lembrete de plano aguardando aprovação (`HARNESS_APPROVAL_REMINDER_MINUTES`, padrão 60; um só por plano; cancelado ao aprovar, revisar ou cancelar). *Schedule*: missão recorrente (mínimo 5 min, até 20). O scheduler faz polling e, **numa só transação**, insere o evento na inbox e avança o timer; uma queda não perde nem duplica o disparo. Execuções perdidas (máquina desligada) não são repetidas em rajada. Um timer nunca inicia uma run por si: só gera um evento. Uma missão agendada só abre uma nova se a anterior já terminou (sem acúmulo). |
+| **Memória** | Diretório `<HARNESS_HOME>/memory/`: `instructions.md` (suas instruções permanentes, editadas só por você, na UI), `index.md` (gerado: notas e ponteiros das últimas missões), `reported.md` (o que já foi avisado, escrito só pelo dispatcher) e `notes/*.md` (notas curtas que o agente salva com `save_note` e lê com `read_memory`). Instruções, índice e "já reportado" entram no início de **toda** run (escopo, plano e execução); as notas são lidas sob demanda. O que fica guardado é só o que não dá para consultar de novo; o resto é ponteiro. O progresso por missão fica em `missions/<id>/memory/progress.md`. O agente não escreve em `instructions.md` nem em `reported.md`, e notas são tratadas como dado, não como instrução. |
+| **Permissões** | A aprovação é uma *deferred tool call*: a run termina com um `approve_plan` pendente (id + hash do plano) e a resposta volta como evento. Só `approval.granted` com o id e o hash exatos retoma a execução, conferido de novo no código. Se o processo cair durante uma execução, a missão **não** é refeita sozinha: volta a `awaiting_approval` com um novo pedido para o mesmo plano. As credenciais ficam fora do ambiente do agente: `run_command` herda um ambiente filtrado (sem `*_DATABASE_URL` nem nada seu), a senha do banco nunca aparece no `repr` das configurações e só chega ao subprocesso MCP por variável de ambiente. Modelos locais não precisam de chave. |
+| **Outbox** | Tabela `harness_outbox` + dispatcher. **Começa quieto:** só avisa (a) plano aguardando aprovação, (b) missão bloqueada por perguntas, (c) resultado final e (d) um lembrete. Nunca há aviso de progresso. Não avisa de um plano que você mesmo acabou de pedir para revisar, nem de cancelamento. Um resultado final torna obsoletos os pedidos anteriores da mesma missão (são descartados, não entregues). Há orçamento por hora (`HARNESS_NOTIFY_MAX_PER_HOUR`, padrão 30), repetição com espera se a entrega falhar e `HARNESS_NOTIFY` para escolher os tipos. A UI lê os avisos entregues (sino, e notificação do navegador se você autorizar). O que foi entregue como resultado vai para `reported.md`. |
+
+**Escolha do armazenamento:** `HARNESS_STORE=sqlite` (padrão, arquivo `<HARNESS_HOME>/harness.db`, sem Docker) ou
+`HARNESS_STORE=postgres` com `HARNESS_DATABASE_URL`. A interface é a mesma e os testes rodam nas duas. O
+estado das missões continua em arquivos. Para subir um PostgreSQL local rápido:
+`docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=dev postgres:16-alpine` e
+`HARNESS_DATABASE_URL=postgresql://postgres:dev@127.0.0.1:5433/postgres`.
+
+**Calibrar o volume de avisos:** `tests/test_harness_noise_and_prompts.py` fixa o orçamento
+(pedido + resultado, no máximo 3 por missão, nenhuma notificação de progresso). Para aumentar o
+volume depois, inclua o tipo em `HARNESS_NOTIFY` e ajuste esse teste junto.
+
+**Limites conhecidos:** o worker, o scheduler e o dispatcher rodam no mesmo processo do servidor
+(o lease evita dois ativos). O agente não cria timers por conta própria (os follow-ups são do
+sistema). Missões agendadas que ficam esperando aprovação bloqueiam a próxima execução do mesmo
+agendamento, de propósito. Não há "dreaming" (curadoria offline da memória).
+
+## Windows e Linux
+
+O harness foi pensado para rodar no Windows (PowerShell) e no Linux.
+
+| Assunto | Comportamento |
+| --- | --- |
+| Comandos do agente | O padrão é só `python`, `python3`, `py` e `pytest`, que existem nos dois. Não há `ls`/`cat`/`grep` por padrão: o agente tem `read_file`, `write_file` e `list_files`. `python` é sempre o interpretador do próprio harness, então não depende do PATH. Para liberar programas, use `HARNESS_ALLOW_COMMANDS` (no Linux/macOS: `python,python3,pytest,ls,cat,grep`). |
+| Linha de comando | Sem shell: sem pipes nem redirecionamentos em nenhum sistema. No Windows as barras invertidas são mantidas (`python sub\run.py`); entre aspas para espaços. |
+| Nomes de arquivo | `CON`, `NUL`, `AUX`, `COM1`…, nomes terminados em ponto ou espaço e `:` (no Windows) são recusados em qualquer sistema, assim um workspace funciona nos dois. Caminhos absolutos, unidades (`C:\`), UNC, `..` e symlinks para fora são recusados. |
+| Limites de CPU/arquivo do subprocesso | Só no POSIX. No Windows valem o timeout e o ambiente filtrado. |
+| Banco | SQLite e PostgreSQL usam drivers síncronos em thread, então funcionam com o loop padrão do Windows. |
+| Variáveis | PowerShell: `$env:HARNESS_BACKEND="ollama"`. Ou copie `.env.example` para `.env`. |
+| Ollama/LM Studio | Escutam em `127.0.0.1`, que o harness aceita; `localhost` também. |
 
 ## Mapa do código (`src/issue_brief/harness/`)
 
 `config.py` (env) · `llm.py` (Ollama, LM Studio, saída estruturada) · `offline.py` (modelo
-determinístico) · `models.py` (Pydantic estrito: plano, critérios, missão) · `planner.py` (escopo e
+determinístico) · `durable.py` (inbox, timers, outbox e lease em SQLite/PostgreSQL) · `outbox.py` (dispatcher) · `memory.py` · `models.py` (Pydantic estrito: plano, critérios, missão) · `planner.py` (escopo e
 plano) · `meter.py` (tempo/tokens reais, estimativas, limites) · `workspace.py` (a fronteira) ·
 `tools.py` · `executor.py` · `validator.py` (reusa `check_report`) · `mission.py` (máquina de estados e
-worker) · `inbox.py` · `store.py` · `api.py` + `static/index.html` (UI sem build).
+worker, scheduler, dispatcher) · `inbox.py` · `store.py` · `api.py` + `static/index.html` (UI sem build).

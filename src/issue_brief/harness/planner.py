@@ -43,9 +43,15 @@ def mission_brief(mission: Mission) -> str:
     return "\n\n".join(parts)
 
 
-async def assess_scope(llm: LLM, mission: Mission) -> tuple[ScopeAssessment, list[Usage]]:
+def with_context(text: str, context: str) -> str:
+    return f"{text}\n\n{context}" if context else text
+
+
+async def assess_scope(
+    llm: LLM, mission: Mission, context: str = ""
+) -> tuple[ScopeAssessment, list[Usage]]:
     messages = [
-        ChatMessage(role="system", content=load_skills()["scope"].body),
+        ChatMessage(role="system", content=with_context(load_skills()["scope"].body, context)),
         ChatMessage(role="user", content=mission_brief(mission)),
     ]
     return await structured(llm, messages, ScopeAssessment, effort=mission.effort)
@@ -82,13 +88,21 @@ def criterion_from(draft: CriterionDraft, number: int, allowed: frozenset[str]) 
 
 
 def build_plan(
-    draft: PlanDraft, mission: Mission, settings: Settings, calibration: Calibration
+    draft: PlanDraft,
+    mission: Mission,
+    settings: Settings,
+    calibration: Calibration,
+    context: str = "",
 ) -> Plan:
     allowed = frozenset(settings.allowed_commands)
     tasks = [Task(id=i, **t.model_dump()) for i, t in enumerate(draft.tasks, start=1)]
     criteria = [criterion_from(c, i, allowed) for i, c in enumerate(draft.criteria, start=1)]
-    base = EXECUTOR_OVERHEAD_TOKENS + rough_tokens(
-        json.dumps([t.model_dump() for t in tasks] + [c.model_dump() for c in criteria])
+    base = (
+        EXECUTOR_OVERHEAD_TOKENS
+        + rough_tokens(context)
+        + rough_tokens(
+            json.dumps([t.model_dump() for t in tasks] + [c.model_dump() for c in criteria])
+        )
     )
     estimates = estimate(tasks, base, calibration)
     return Plan(
@@ -102,7 +116,11 @@ def build_plan(
 
 
 async def make_plan(
-    llm: LLM, mission: Mission, settings: Settings, calibration: Calibration
+    llm: LLM,
+    mission: Mission,
+    settings: Settings,
+    calibration: Calibration,
+    context: str = "",
 ) -> tuple[Plan, list[Usage]]:
     tool_names = ", ".join(str(s["function"]["name"]) for s in GENERAL)  # type: ignore[index]
     system = (
@@ -111,6 +129,7 @@ async def make_plan(
         + " (list_issues, get_issue) when a snapshot is configured. Skills it can load:\n"
         + catalogue()
     )
+    system = with_context(system, context)
     user = mission_brief(mission) + f"\n\nScope: {mission.scope_summary}"
     if mission.assumptions:
         user += "\nAssumptions:\n" + "\n".join(f"- {a}" for a in mission.assumptions)
@@ -125,7 +144,7 @@ async def make_plan(
 
     def check(draft: PlanDraft) -> None:
         built.clear()
-        built.append(build_plan(draft, mission, settings, calibration))
+        built.append(build_plan(draft, mission, settings, calibration, context))
 
     _, usages = await structured(llm, messages, PlanDraft, effort=mission.effort, check=check)
     return built[0], usages

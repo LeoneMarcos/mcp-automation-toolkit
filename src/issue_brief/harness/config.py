@@ -1,19 +1,21 @@
 """Harness settings, read once from the environment. Nothing here reaches a paid or cloud API."""
 
 import os
-import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, get_args
 
 Backend = Literal["offline", "ollama", "lmstudio"]
+StateBackend = Literal["sqlite", "postgres"]
 Effort = Literal["low", "medium", "high"]
 BACKENDS: tuple[str, ...] = get_args(Backend)
 EFFORTS: tuple[str, ...] = get_args(Effort)
 
-# Commands run without a shell, so there are no pipes or redirects. No network or VCS tools.
-DEFAULT_COMMANDS = "python,python3,py,pytest,ls,cat,grep,head,tail,wc,sort,uniq,diff"
+# Cross-platform on purpose (the agent has file tools for everything else). No shell, so no pipes
+# or redirects; no network or VCS tools. Add Unix utilities yourself on Linux/macOS if you want.
+DEFAULT_COMMANDS = "python,python3,py,pytest"
+DEFAULT_NOTIFY = "approval_needed,input_needed,mission_done,mission_failed,approval_reminder"
 
 
 def _int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -50,6 +52,16 @@ class Settings:
     max_rounds_per_task: int | None = None
     validation_retries: int = 2
     max_clarification_rounds: int = 2
+    # Phase 2: durable state and the always-on pieces.
+    state_backend: StateBackend = "sqlite"
+    database_url: str = field(default="", repr=False)  # may hold a password
+    approval_reminder_minutes: int = 60  # 0 turns the reminder off
+    scheduler_tick: float = 15.0
+    dispatch_tick: float = 2.0
+    lease_ttl: float = 30.0
+    notify_kinds: tuple[str, ...] = tuple(DEFAULT_NOTIFY.split(","))
+    notify_max_per_hour: int = 30
+    min_schedule_minutes: int = 5
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -67,7 +79,23 @@ class Settings:
         def optional(name: str) -> int | None:
             return _int(env, name, 1) if env.get(name, "").strip() else None
 
+        store = env.get("HARNESS_STORE", "sqlite").strip().lower() or "sqlite"
+        if store not in ("sqlite", "postgres"):
+            raise ValueError("HARNESS_STORE must be sqlite or postgres.")
+        database_url = env.get("HARNESS_DATABASE_URL", "").strip()
+        if store == "postgres" and not database_url:
+            raise ValueError("HARNESS_STORE=postgres needs HARNESS_DATABASE_URL.")
+        reminder = env.get("HARNESS_APPROVAL_REMINDER_MINUTES", "").strip()
+        if reminder and (not reminder.isdigit() or int(reminder) > 7 * 24 * 60):
+            raise ValueError("HARNESS_APPROVAL_REMINDER_MINUTES must be 0-10080.")
+        notify = env.get("HARNESS_NOTIFY", DEFAULT_NOTIFY)
+
         return cls(
+            state_backend=store,  # type: ignore[arg-type]
+            database_url=database_url,
+            approval_reminder_minutes=int(reminder) if reminder else 60,
+            notify_kinds=tuple(k.strip() for k in notify.split(",") if k.strip()),
+            notify_max_per_hour=_int(env, "HARNESS_NOTIFY_MAX_PER_HOUR", 30),
             backend=backend,  # type: ignore[arg-type]
             effort=effort,  # type: ignore[arg-type]
             ollama_url=env.get("OLLAMA_URL", cls.ollama_url),
@@ -86,7 +114,3 @@ class Settings:
             max_rounds_per_task=optional("HARNESS_MAX_ROUNDS_PER_TASK"),
             validation_retries=_int(env, "HARNESS_VALIDATION_RETRIES", 2),
         )
-
-
-def python_executable() -> str:
-    return sys.executable
