@@ -75,7 +75,7 @@ class Revision(StrictModel):
 
 def mission_id(value: str) -> str:
     if not MISSION_ID.match(value):
-        raise HTTPException(404, "Unknown mission.")
+        raise HTTPException(404, "Missão não encontrada.")
     return value
 
 
@@ -117,6 +117,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
         "theme.js": "text/javascript",
         "icons.svg": "image/svg+xml",
         "inter.woff2": "font/woff2",
+        "logo.svg": "image/svg+xml",
     }
 
     @app.get("/static/{name}", dependencies=read)
@@ -187,9 +188,9 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     async def add_schedule(body: NewSchedule) -> dict[str, object]:
         minimum = harness.settings.min_schedule_minutes
         if body.every_minutes < minimum:
-            raise HTTPException(422, f"A schedule runs at most every {minimum} minutes.")
+            raise HTTPException(422, f"O intervalo mínimo é de {minimum} minutos.")
         if len(await harness.state.schedules()) >= MAX_SCHEDULES:
-            raise HTTPException(409, f"At most {MAX_SCHEDULES} active schedules.")
+            raise HTTPException(409, f"No máximo {MAX_SCHEDULES} missões recorrentes ativas.")
         start = body.every_minutes if body.start_in_minutes is None else body.start_in_minutes
         schedule_id = secrets.token_hex(6)
         await harness.state.add_schedule(
@@ -208,7 +209,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     @app.delete("/harness/schedules/{sid}", dependencies=write)
     async def remove_schedule(sid: str) -> dict[str, str]:
         if not await harness.state.cancel_schedule(sid):
-            raise HTTPException(404, "Unknown or already cancelled schedule.")
+            raise HTTPException(404, "Essa missão recorrente não existe ou já foi cancelada.")
         return {"status": "cancelled"}
 
     @app.get("/harness/memory", dependencies=read)

@@ -1,4 +1,4 @@
-# Mini harness agêntico local
+# My Harness: harness agêntico local
 
 Uma missão passa por quatro tempos. Um agente único executa; um humano aprova o plano; uma
 validação, uma vez, confere o resultado. Tudo roda na sua máquina (Ollama, LM Studio ou o modo
@@ -39,7 +39,8 @@ uv run --locked issue-brief-harness
    export HARNESS_BACKEND=lmstudio          # LMSTUDIO_MODEL vazio = primeiro modelo carregado
    uv run --locked issue-brief-harness
    ```
-   Também dá para trocar o backend e o modelo na própria UI (a lista de modelos vem do servidor local).
+   Também dá para trocar o servidor e o modelo na própria UI, no chip de modelo do campo de
+   mensagem (a lista de modelos vem do servidor local).
 
 **Missão de exemplo** (usa as ferramentas MCP de issues e o workspace):
 
@@ -55,7 +56,9 @@ definido ao carregar o modelo. Cada tarefa começa com contexto novo; o workspac
 
 ## Pasta de trabalho (onde os arquivos ficam)
 
-A tela **Nova missão** mostra a **pasta base** e deixa você trocá-la antes de iniciar.
+O campo de mensagem tem um **chip de pasta** (ícone de pasta, ao lado do modelo), sempre visível
+antes de enviar; logo abaixo do campo, uma linha diz para onde os arquivos vão
+(`<pasta base>/‹id›/workspace`) com o atalho **Trocar pasta**.
 
 - **Estrutura:** cada missão cria a própria pasta isolada em `<pasta base>/<id>/workspace`. O agente
   só enxerga essa pasta (a fronteira é da ferramenta, como em "A fronteira de isolamento"); o resto
@@ -63,33 +66,55 @@ A tela **Nova missão** mostra a **pasta base** e deixa você trocá-la antes de
 - **Padrão:** `<HARNESS_HOME>/missions` (por padrão, `.harness/missions`). Com `HARNESS_WORKSPACES`
   definida, ela vira o padrão.
 - **Trocar:** digite ou cole o caminho **completo** (no Windows, copie a barra de endereço do
-  Explorador de Arquivos, ex.: `C:\Users\voce\missoes`) e saia do campo. A pasta é criada se não
+  Explorador de Arquivos, ex.: `C:\Users\voce\missoes`) e clique **Usar esta pasta** (ou Enter). A pasta é criada se não
   existir e testada com uma escrita. Recusados, com o motivo na tela: caminho relativo, raiz do
   disco, arquivo no lugar de pasta, pasta sem permissão de escrita e pastas dentro do estado interno
-  do harness. **Usar a padrão** desfaz a escolha.
+  do harness. **Voltar à padrão** desfaz a escolha.
 - **Persiste:** a escolha fica em `<HARNESS_HOME>/preferences.json` e vale após reiniciar. Uma
   escolha salva vale mais do que `HARNESS_WORKSPACES`. Não mexe em SQLite nem em PostgreSQL.
 - **Missões já criadas não mudam de lugar.** Cada missão grava o caminho exato do próprio
   workspace ao ser criada, então trocar a pasta base só vale para as missões novas (inclusive as
   agendadas, que usam a pasta vigente na hora em que disparam). Missões de antes desta mudança
   continuam em `<HARNESS_HOME>/missions/<id>/workspace`.
-- **Onde ver:** a tela da missão (em andamento e concluída) mostra o caminho exato do workspace,
-  com botão para copiá-lo, e a lista de arquivos gerados.
+- **Onde ver:** na conversa, logo abaixo da sua mensagem, aparece o caminho exato do workspace da
+  missão (e o chip de pasta passa a mostrá-lo). O cartão final repete o caminho, com botão para
+  copiá-lo, e lista os arquivos gerados (clique para ver o conteúdo).
 
 Só quem tem o token da página (a própria UI) pode trocar a pasta. Escolha uma pasta sua; o agente
 cria e altera arquivos apenas dentro de `<base>/<id>/workspace`, mas roda com as suas permissões
 (veja o aviso sobre `run_command`).
 
-## A interface (visual)
+## A interface: um chat
 
-Tailwind v4 com os tokens do shadcn/ui (`--primary`, `--radius`, ...) em `oklch`, claro e escuro
-(segue o sistema; o botão da barra alterna e lembra a escolha), seguindo o Lume Design: peças
-prontas (Button, Card, Badge, Alert, Progress, grupos de opção) adaptadas a HTML puro, Inter
-(variável, OFL) e ícones Lucide (ISC), todos servidos por arquivo local. Uma etapa-guia à esquerda
-(Escopo, Plano, Aprovação, Execução, Validação) mostra onde a missão está e quando é a sua vez.
-Contraste mínimo 5,2:1, foco visível, `prefers-reduced-motion` respeitado e sem rolagem lateral em
-375 px.
+A missão inteira é **uma conversa**, em ordem: a sua mensagem (com modelo e pasta logo abaixo), o
+entendimento do escopo e as premissas, as **perguntas** num cartão com opções clicáveis, o **plano**
+num cartão legível (objetivo, tarefas com estimativa, "como vou saber que terminou", limites) com
+**Aprovar e executar** / **Pedir ajuste** / **Cancelar** ali mesmo, a **execução** em blocos por
+tarefa com cada ferramenta usada aparecendo enquanto roda, a **validação** critério por critério e
+um **cartão final** com o resultado, os arquivos e a pasta.
 
+- **Campo de mensagem:** texto (Enter envia, Shift+Enter quebra linha), **chip de modelo** (servidor,
+  modelo e esforço) e **chip de pasta**, ambos visíveis antes de enviar. Com um plano esperando,
+  o que você escreve vira um pedido de ajuste do plano. Enquanto o modelo trabalha, o botão de
+  enviar vira **Parar**.
+- **Transparência:** acima do campo, uma linha de status sempre visível diz se o modelo está
+  rodando ou parado e o que está fazendo agora ("Montando o plano", "Executando a tarefa 2 de 3:
+  …", "usou write_file", "modelo respondendo há 12s"), com contadores ao vivo de **tempo**,
+  **tokens** e **chamadas ao modelo** da missão inteira (escopo, plano, execução e validação; os
+  totais ficam salvos na missão). O tempo corre a cada segundo; os tokens sobem a cada resposta do
+  modelo (não há streaming de tokens). Se o servidor devolve o raciocínio do modelo (campo
+  `thinking` do Ollama, `reasoning_content` do LM Studio ou tags `<think>`), ele aparece em
+  "Raciocínio do modelo", junto da etapa a que pertence.
+- **Sem detalhe técnico na tela principal.** Worker, banco (SQLite/PostgreSQL), comandos permitidos
+  e pastas padrão ficam em **Instruções e agendamentos → Diagnóstico**. Instruções permanentes e
+  missões recorrentes ficam nas outras abas do mesmo painel.
+- **Visual:** nome **My Harness**, marca própria (um "H" com um nó no centro, recortado de um
+  quadrado; `static/logo.svg` é o favicon e segue o tema do sistema), esquema **monocromático**
+  claro e escuro com os tokens do shadcn/ui (`--primary`, `--radius`, ...) em `oklch` neutro, no
+  padrão do Lume Design. A única cor é o vermelho de erro; sucesso e andamento são ditos por ícone
+  e peso. Inter (variável, OFL) e ícones Lucide (ISC), servidos por arquivo local. Foco visível,
+  `prefers-reduced-motion` respeitado, alvos de toque ≥ 40 px e sem rolagem lateral no celular
+  (a lista de missões vira gaveta).
 - **Sem build em tempo de execução e sem CDN.** O `static/app.css` é gerado uma vez e **versionado**;
   a página só carrega arquivos do próprio servidor (`/static/...`). A política de segurança da página
   (`Content-Security-Policy`) proíbe script, estilo e fonte de qualquer outra origem.
@@ -101,6 +126,25 @@ Contraste mínimo 5,2:1, foco visível, `prefers-reduced-motion` respeitado e se
 
   Os fontes ficam em `ui/input.css` (tokens e componentes) e `static/app.js`/`index.html` (classes).
   Licenças dos ativos de terceiros: `ui/NOTICE.md`.
+
+## Modelos pequenos e erros
+
+Modelos locais pequenos (ex.: `gemma4:e4b`) às vezes devolvem um plano "quase certo". O harness
+aceita o que dá para aproveitar sem inventar conteúdo:
+
+- **Campos que faltam e têm fonte óbvia são derivados:** tarefa sem `title` ganha um título tirado
+  do começo do `objective` (primeira oração, até 8 palavras); só `title` vira o objetivo;
+  `done_when` ausente vira o próprio objetivo; `why` é opcional; `goal` ausente vem da primeira
+  tarefa. Sinônimos comuns (`description`, `steps`, `acceptance_criteria`, `type`, `file`, ...) são
+  aceitos e chaves desconhecidas, ignoradas. Listas longas demais são cortadas no limite.
+- **Uma nova tentativa com os erros específicos.** Se ainda assim não fechar com o esquema, o modelo
+  recebe de volta uma linha por problema (`- tasks.0.objective: Field required`) e responde de novo,
+  uma vez. A conversa mostra que isso aconteceu.
+- **Erro nunca aparece cru.** Se a segunda resposta também falha, a missão para com uma frase curta
+  ("O modelo local não conseguiu montar um plano completo… Tente de novo; um esforço maior ou um
+  modelo maior costuma resolver."). O detalhe técnico (o relatório do Pydantic, a exceção) vai
+  **só para o log do servidor**. Erros de conexão com Ollama/LM Studio também viram uma frase
+  ("Não consegui falar com o Ollama. Ele está aberto neste computador?").
 
 ## Como o desenho segue as regras do artigo "Unhobbling agent harnesses"
 
@@ -194,4 +238,4 @@ determinístico) · `durable.py` (inbox, timers, outbox e lease em SQLite/Postgr
 plano) · `meter.py` (tempo/tokens reais, estimativas, limites) · `workspace.py` (a fronteira) ·
 `tools.py` · `executor.py` · `validator.py` (reusa `check_report`) · `mission.py` (máquina de estados e
 worker, scheduler, dispatcher) · `inbox.py` · `store.py` · `prefs.py` (pasta base escolhida na UI) · `api.py` + `static/` (UI sem build:
-`index.html`, `app.js`, `app.css` compilado, `icons.svg`, `inter.woff2`) · `ui/` (fontes do Tailwind, só em desenvolvimento).
+`index.html`, `app.js`, `app.css` compilado, `icons.svg`, `inter.woff2`, `logo.svg`) · `ui/` (fontes do Tailwind, só em desenvolvimento).

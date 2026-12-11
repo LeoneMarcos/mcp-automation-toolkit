@@ -55,7 +55,7 @@ def task_prompt(plan: Plan, task: Task, files: list[str], notes: list[str]) -> s
     lines = [
         f"Task {task.id} of {len(plan.tasks)}: {task.title}",
         f"Objective: {task.objective}",
-        f"Why it matters: {task.why}",
+        *([f"Why it matters: {task.why}"] if task.why else []),
         "Done when:",
         *[f"- {item}" for item in task.done_when],
     ]

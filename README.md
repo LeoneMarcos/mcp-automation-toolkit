@@ -115,7 +115,7 @@ uv run --offline --locked issue-brief examples/issues.json --trace ./issue-brief
 
 O registro preserva apenas os argumentos estruturados permitidos (estado e ID) e resultados resumidos (contagem ou ID). Texto livre, payload completo, nomes de ferramentas desconhecidas e detalhes brutos de erros ficam de fora. Motivos como `unpublished_tool`, `mcp_rejected` e `call_limit` permitem separar falhas de autorização, de execução e de orçamento. Mesmo assim, revise o arquivo antes de compartilhá-lo: IDs e contagens podem ser internos. Sem `--trace`, nenhum arquivo de observabilidade é criado.
 
-## Mini harness agêntico local (missões)
+## My Harness: harness agêntico local (missões)
 
 Uma missão em quatro tempos: **escopo** (perguntas clicáveis se estiver aberto) → **plano** com
 tarefas, critérios de conclusão e estimativas de tempo/tokens → **sua aprovação** → **execução** por
@@ -126,7 +126,7 @@ retentativas limitadas. Backends 100% locais: Ollama (Qwen), LM Studio ou o modo
 uv run --locked issue-brief-harness     # UI em http://127.0.0.1:8000/
 ```
 
-A UI é local, sem build em tempo de execução nem CDN (Tailwind compilado e versionado), e permite ver e escolher a pasta onde cada missão guarda seus arquivos. A camada always-on (inbox durável, timers/agendamentos, memória em arquivos, aprovação como chamada adiada e avisos quietos) funciona com SQLite por padrão (sem Docker) ou PostgreSQL. Como rodar com Ollama/LM Studio, no Windows, a missão de exemplo, as regras de design e os limites da fronteira
+A UI é um chat local (sem build em tempo de execução nem CDN; Tailwind compilado e versionado): escopo, perguntas, plano com aprovação, execução com cada ferramenta visível e validação aparecem em sequência, com status e contadores de tempo e tokens ao vivo, e a pasta de trabalho é escolhida no próprio campo de mensagem. A camada always-on (inbox durável, timers/agendamentos, memória em arquivos, aprovação como chamada adiada e avisos quietos) funciona com SQLite por padrão (sem Docker) ou PostgreSQL. Como rodar com Ollama/LM Studio, no Windows, a missão de exemplo, as regras de design e os limites da fronteira
 de isolamento estão em [docs/harness.md](docs/harness.md).
 
 ## Arquitetura
