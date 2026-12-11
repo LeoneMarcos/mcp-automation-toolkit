@@ -57,6 +57,50 @@ uv run --locked issue-brief examples/issues.json --backend ollama
 
 O modelo precisa suportar [tool calling](https://docs.ollama.com/capabilities/tool-calling) e [saída estruturada](https://docs.ollama.com/capabilities/structured-outputs). O padrão é `qwen3:4b`. Para trocar o modelo ou a porta, use as variáveis do [`.env.example`](.env.example). O cliente conecta somente em loopback, sem proxy nem redirecionamento. Use um modelo instalado que rode localmente; não exponha o Ollama à rede para esta demo.
 
+## API REST (FastAPI)
+
+O mesmo agente e as mesmas ferramentas MCP, expostos por HTTP assíncrono:
+
+```bash
+uv run --locked issue-brief-api          # http://127.0.0.1:8000 (docs em /docs)
+curl -X POST http://127.0.0.1:8000/v1/triage
+curl -X POST http://127.0.0.1:8000/v1/triage -H 'content-type: application/json' -d '{"backend":"offline"}'
+```
+
+| Rota | Papel |
+| --- | --- |
+| `GET /health` | Liveness e fonte de dados em uso (`snapshot` ou `postgres`) |
+| `POST /v1/triage` | Executa a triagem; corpo opcional `{"backend": "offline" \| "ollama"}` (padrão `offline`) |
+
+Resposta: `{"backend", "source", "recommendations": [...]}`, com os mesmos cartões validados do CLI (Pydantic com `extra="forbid"`, IDs inteiros estritos). Não há rota de escrita: só essas duas rotas existem e um teste garante isso. Cada execução inicia um subprocesso MCP, então há limite de concorrência (excesso responde **429**), timeout (**504**) e mensagens de erro que não vazam detalhes internos (**502** para modelo indisponível ou relatório reprovado na validação, **503** para backend não utilizável). O backend `ollama` continua restrito a loopback; dentro de um contêiner isso significa que ele só alcança um Ollama no próprio contêiner. Variáveis: `ISSUE_BRIEF_SNAPSHOT` (padrão `examples/issues.json`), `ISSUE_BRIEF_DATABASE_URL`, `ISSUE_BRIEF_HOST` (padrão `127.0.0.1`) e `ISSUE_BRIEF_PORT`.
+
+## PostgreSQL e Docker Compose
+
+As ferramentas `list_issues` e `get_issue` leem de uma interface única (`IssueStore`) com duas implementações: o snapshot JSON (padrão, usado nos testes e no modo offline) e o PostgreSQL. A regra de busca é uma só função compartilhada, então os dois backends não divergem, e um teste compara os resultados dos dois. A sessão do PostgreSQL é aberta com `default_transaction_read_only=on`: as ferramentas continuam somente leitura também no banco.
+
+Modelo relacional (`src/issue_brief/schema.sql`): `issues` (id, título, corpo, estado), `labels` (nome único) e `issue_labels` (N:N, com `position` para preservar a ordem dos rótulos). As restrições `CHECK` espelham os limites do Pydantic.
+
+```bash
+docker compose up --build        # db + seed (único) + api em http://127.0.0.1:8000
+curl -X POST http://127.0.0.1:8000/v1/triage
+docker compose down -v           # remove também o volume do banco
+```
+
+O serviço `migrate` cria o esquema e carrega `examples/issues.json` (upsert idempotente; não remove issues que saíram do snapshot). O banco **não publica porta** e a API escuta só em `127.0.0.1` no host. A senha padrão é de desenvolvimento; troque com `POSTGRES_PASSWORD` (use caracteres seguros para URL). A string de conexão vai ao subprocesso MCP por variável de ambiente, nunca por argumento de linha de comando.
+
+Sem Docker: `export ISSUE_BRIEF_DATABASE_URL=postgresql://...`, depois `uv run --locked issue-brief-db seed examples/issues.json` e `uv run --locked issue-brief --postgres` (ou `issue-brief-api`). Os testes de PostgreSQL usam `ISSUE_BRIEF_TEST_DATABASE_URL` (um banco descartável: as tabelas são **truncadas**); sem ela são pulados localmente, e o CI exige a variável.
+
+## Evals determinísticas
+
+```bash
+uv run --locked issue-brief-eval                         # relatório em Markdown
+uv run --locked issue-brief-eval --format json --output evals-report.json
+```
+
+`evals/golden.json` tem 13 casos de issues com a recomendação esperada (IDs e prioridades, em ordem): backlog vazio, só issues fechadas, bloqueador fechado, mais candidatos que vagas, desempate por ID, rótulos em caixa mista, injeção de prompt no corpo da issue, corpo longo, Unicode e orçamento de ferramentas com 25 issues. O runner executa o agente real (subprocesso MCP incluído) em cada caso e calcula: taxa de acerto exato, precisão e revocação de IDs, acurácia de prioridade, validade das citações (a evidência é substring do corpo, conferida de forma independente), recomendações em issues fechadas ou inexistentes, e cumprimento do orçamento (4 rodadas, 10 chamadas, nenhuma chamada recusada). O comando sai com código 1 se houver regressão; o CI roda a suíte e publica o relatório no resumo do job. A saída é idêntica entre execuções.
+
+**O que isso mede, e o que não mede.** No modo offline o "modelo" é o ranqueador determinístico do projeto (rótulos `blocking` > `bug` > resto, empate por ID). Então as evals offline protegem o *pipeline* (ferramentas, limites, validação de evidência, ordenação) contra regressões, mas **não avaliam a qualidade de um LLM**. Para pontuar um modelo real contra os mesmos casos: `issue-brief-eval --backend ollama --min-exact-match 0.6`. Os testes incluem controles negativos (modelos que trocam prioridades, fabricam recomendações ou estouram o orçamento) para mostrar que as métricas realmente falham.
+
 ## Observabilidade do agente
 
 ```bash
@@ -74,11 +118,12 @@ O registro preserva apenas os argumentos estruturados permitidos (estado e ID) e
 ## Arquitetura
 
 ```text
-CLI → agente ── stdio (MCP) ──→ servidor → snapshot JSON
-        │
-        ├─ mock offline ou Ollama local
-        ├─ trace JSONL local, opcional
-        └─ validação das evidências → relatório Markdown ou JSON
+CLI ─┐
+     ├→ agente ── stdio (MCP) ──→ servidor → snapshot JSON ou PostgreSQL (leitura)
+API ─┘    │
+          ├─ mock offline ou Ollama local
+          ├─ trace JSONL local, opcional
+          └─ validação das evidências → relatório Markdown ou JSON
 ```
 
 1. O cliente inicia o servidor pelo [SDK Python de MCP](https://py.sdk.modelcontextprotocol.io/) e descobre os schemas de ferramentas com `tools/list`.
@@ -100,6 +145,10 @@ O texto de uma issue é tratado como dado não confiável. O agente permite apen
 | `src/issue_brief/agent.py` | Descoberta e chamada de ferramentas, com limites |
 | `src/issue_brief/model.py` | Adaptadores offline e Ollama |
 | `src/issue_brief/domain.py` | Validação do snapshot, relatório e evidências |
+| `src/issue_brief/store.py` · `db.py` · `schema.sql` | Fontes de dados somente leitura (JSON e PostgreSQL), esquema e seed |
+| `src/issue_brief/api.py` | API FastAPI sobre o mesmo agente |
+| `src/issue_brief/evals.py` · `evals/golden.json` | Runner de evals, métricas e dataset dourado |
+| `Dockerfile` · `docker-compose.yml` | Banco, seed e API em contêineres |
 | `src/issue_brief/cli.py` | Entrada e saída da demo |
 | `src/issue_brief/trace.py` | Registro JSONL local e filtragem dos dados |
 | `examples/` · `tests/` | Dados fictícios e testes automatizados |
@@ -111,9 +160,10 @@ uv run --locked ruff format --check .
 uv run --locked ruff check .
 uv run --locked mypy
 uv run --locked pytest -q
+uv run --locked issue-brief-eval
 ```
 
-O GitHub Actions roda essas verificações e a CLI offline no Python 3.11 e 3.12. Os testes percorrem o subprocesso MCP real, verificam limites e rejeições e exercitam o contrato HTTP do Ollama com um transporte simulado. O CI não baixa pesos de modelos.
+O GitHub Actions roda essas verificações, a CLI offline e as evals no Python 3.11 e 3.12, com um PostgreSQL de serviço para os testes de banco, e um job separado sobe o `docker compose` e faz um teste de fumaça na API. Os testes percorrem o subprocesso MCP real, verificam limites e rejeições, exercitam a API por ASGI e o contrato HTTP do Ollama com um transporte simulado. O CI não baixa pesos de modelos.
 
 ## Licença
 

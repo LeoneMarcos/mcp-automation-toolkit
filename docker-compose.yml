@@ -1,0 +1,45 @@
+# Local development stack: PostgreSQL + one-shot schema/seed + the HTTP API.
+#   docker compose up --build
+#   curl -X POST http://127.0.0.1:8000/v1/triage
+# The password below is a development default; override it with POSTGRES_PASSWORD.
+# Keep it URL-safe (letters, digits, "-", "_"): it is embedded in a connection URL.
+
+x-database-url: &database-url
+  ISSUE_BRIEF_DATABASE_URL: postgresql://issue_brief:${POSTGRES_PASSWORD:-issue_brief_dev}@db:5432/issue_brief
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: issue_brief
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-issue_brief_dev}
+      POSTGRES_DB: issue_brief
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U issue_brief -d issue_brief"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    # No published port: only the compose network can reach the database.
+
+  migrate:
+    build: .
+    command: ["issue-brief-db", "seed", "examples/issues.json"]
+    environment: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    environment: *database-url
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

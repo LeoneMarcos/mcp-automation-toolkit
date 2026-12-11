@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import os
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -10,9 +9,10 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
-from .agent import triage
+from .agent import leaf_errors, triage
 from .domain import Report, load_snapshot
-from .model import OfflineModel, OllamaModel
+from .model import open_model
+from .store import PostgresSource, Source, database_url_from_env
 from .trace import ToolTrace, open_trace
 
 
@@ -40,34 +40,38 @@ def render(report: Report, backend: str) -> str:
     return "\n".join(items).rstrip()
 
 
+def validated(snapshot: Path) -> Path:
+    load_snapshot(snapshot)
+    return snapshot
+
+
 async def run(args: argparse.Namespace, trace: ToolTrace | None) -> Report:
     # Validate before launching the MCP child so input errors are legible.
-    load_snapshot(args.snapshot)
-    if args.backend == "offline":
-        return await triage(args.snapshot, OfflineModel(), trace=trace)
-    load_dotenv(Path.cwd() / ".env")
-    async with httpx.AsyncClient(timeout=120, trust_env=False, follow_redirects=False) as http:
-        model = OllamaModel(
-            http,
-            os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"),
-            os.environ.get("OLLAMA_MODEL", "qwen3:4b"),
-        )
-        return await triage(args.snapshot, model, trace=trace)
+    source: Source = (
+        PostgresSource(database_url_from_env()) if args.postgres else validated(args.snapshot)
+    )
+    if args.backend == "ollama":
+        load_dotenv(Path.cwd() / ".env")
+    async with open_model(args.backend) as model:
+        return await triage(source, model, trace=trace)
 
 
 def error_detail(error: BaseException) -> str:
-    if isinstance(error, BaseExceptionGroup):
-        return "; ".join(error_detail(item) for item in error.exceptions)
-    return str(error)
+    return "; ".join(str(leaf) for leaf in leaf_errors(error))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", type=Path, help="Local issue snapshot in JSON.")
+    parser.add_argument("snapshot", type=Path, nargs="?", help="Local issue snapshot in JSON.")
+    parser.add_argument(
+        "--postgres", action="store_true", help="Read issues from $ISSUE_BRIEF_DATABASE_URL."
+    )
     parser.add_argument("--backend", choices=("offline", "ollama"), default="offline")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument("--trace", type=Path, metavar="PATH", help="Write a new local JSONL trace.")
     args = parser.parse_args()
+    if (args.snapshot is None) == (not args.postgres):
+        parser.error("give either a snapshot file or --postgres")
     try:
         with open_trace(args.trace) if args.trace is not None else nullcontext() as trace:
             report = asyncio.run(run(args, trace))

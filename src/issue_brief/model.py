@@ -1,7 +1,9 @@
 """Replaceable model adapter: deterministic mock or Ollama's native chat API."""
 
 import json
-from collections.abc import Sequence
+import os
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
@@ -147,3 +149,21 @@ class OllamaModel:
         if result.role != "assistant":
             raise ValueError("Invalid Ollama response: expected assistant role.")
         return result
+
+
+Backend = Literal["offline", "ollama"]
+ModelFactory = Callable[[Backend], AbstractAsyncContextManager[ChatModel]]
+
+
+@asynccontextmanager
+async def open_model(backend: Backend) -> AsyncIterator[ChatModel]:
+    """The single place that builds a model from the environment (CLI and API share it)."""
+    if backend == "offline":
+        yield OfflineModel()
+        return
+    async with httpx.AsyncClient(timeout=120, trust_env=False, follow_redirects=False) as http:
+        yield OllamaModel(
+            http,
+            os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"),
+            os.environ.get("OLLAMA_MODEL", "qwen3:4b"),
+        )
