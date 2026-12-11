@@ -12,6 +12,7 @@ import secrets
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from pathlib import Path
 
 from mcp import Client
 
@@ -26,6 +27,7 @@ from .meter import Calibration, Meter
 from .models import TERMINAL, DeferredCall, Mission, Phase
 from .outbox import FINAL, Dispatcher, Policy
 from .planner import assess_scope, exchanges_from, make_plan
+from .prefs import Preferences
 from .store import FileMissionStore, LogEvent, MissionStore
 from .tools import Toolbox
 from .validator import validate
@@ -77,6 +79,7 @@ class Harness:
         self.store = store or FileMissionStore(settings.home)
         self.state = state or open_state(settings)
         self.memory = Memory(settings.home / "memory")
+        self.prefs = Preferences(settings.home, settings.workspaces or settings.home / "missions")
         self.llm_factory = llm_factory or (lambda b, m: open_llm(settings, b, m or None))
         self.calibration = Calibration(settings.home / "calibration.json")
         self.cancel_flags: set[str] = set()
@@ -209,14 +212,16 @@ class Harness:
         text = text.strip()
         if not text or len(text) > MAX_MISSION_CHARS:
             raise Rejected(f"Describe the mission in 1-{MAX_MISSION_CHARS} characters.", 422)
+        mission_id = self.store.new_id()
         mission = Mission(
-            id=self.store.new_id(),
+            id=mission_id,
             text=text,
             created_at=time.time(),
             backend=backend or self.settings.backend,
             model=(model or "").strip()[:100],
             effort=effort or self.settings.effort,
             schedule_id=schedule_id,
+            workspace=str(self.prefs.base.resolve() / mission_id / "workspace"),
         )
         self.store.save(mission)
         self.log(mission, "phase", {"phase": "scoping", "schedule": schedule_id})
@@ -352,8 +357,15 @@ class Harness:
                 "final",
             )
 
+    def workspace_dir(self, mission: Mission) -> Path:
+        """Where this mission's files are. Fixed at creation, so changing the base folder later
+        never moves or hides the work of earlier missions."""
+        return (
+            Path(mission.workspace) if mission.workspace else self.store.workspace_path(mission.id)
+        )
+
     def workspace_files(self, mission: Mission) -> list[str]:
-        folder = self.store.workspace_path(mission.id)
+        folder = self.workspace_dir(mission)
         if not folder.is_dir():
             return []
         return [p.relative_to(folder).as_posix() for p in sorted(folder.rglob("*")) if p.is_file()]
@@ -511,7 +523,7 @@ class Harness:
         await self.move(mission, "executing")
         settings = self.settings
         workspace = Workspace(
-            self.store.workspace_path(mission.id),
+            self.workspace_dir(mission),
             commands=settings.allowed_commands,
             command_timeout=settings.command_timeout,
         )
@@ -630,6 +642,7 @@ class Harness:
         meter = self.live.get(mission.id)
         data = mission.model_dump(mode="json")
         data["plan_digest"] = mission.plan_hash
+        data["workspace"] = str(self.workspace_dir(mission))
         data["meter"] = meter.snapshot() if meter else mission.usage
         data["queued"] = mission.phase in {"scoping", "planning"} and self.busy_with_other(mission)
         return data

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import Field
 
 from ..api import create_app, source_from_env
@@ -21,12 +21,19 @@ from ..domain import StrictModel
 from .config import Backend, Effort, Settings
 from .llm import BackendError, installed_models
 from .mission import Harness, Rejected
+from .prefs import PreferenceError
 from .store import MISSION_ID
 from .workspace import Workspace, WorkspaceError
 
 log = logging.getLogger("issue_brief.harness.api")
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MAX_SCHEDULES = 20
+# The page loads only its own files: no CDN, no inline script or style, nothing from other origins.
+PAGE_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
+    "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
+)
 
 
 class NewMission(StrictModel):
@@ -56,6 +63,10 @@ class NewSchedule(StrictModel):
 
 class Instructions(StrictModel):
     text: Annotated[str, Field(max_length=4000)]
+
+
+class WorkspaceBase(StrictModel):
+    path: Annotated[str, Field(max_length=500)] | None = None  # None: back to the default folder
 
 
 class Revision(StrictModel):
@@ -96,8 +107,46 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     async def index() -> HTMLResponse:
         page = resources.files(__package__).joinpath("static/index.html").read_text("utf-8")
         return HTMLResponse(
-            page.replace("__HARNESS_TOKEN__", token), headers={"Cache-Control": "no-store"}
+            page.replace("__HARNESS_TOKEN__", token),
+            headers={"Cache-Control": "no-store", "Content-Security-Policy": PAGE_POLICY},
         )
+
+    static = {
+        "app.css": "text/css",
+        "app.js": "text/javascript",
+        "theme.js": "text/javascript",
+        "icons.svg": "image/svg+xml",
+        "inter.woff2": "font/woff2",
+    }
+
+    @app.get("/static/{name}", dependencies=read)
+    async def asset(name: str) -> Response:
+        kind = static.get(name)
+        if kind is None:
+            raise HTTPException(404, "Unknown asset.")
+        data = resources.files(__package__).joinpath("static", name).read_bytes()
+        return Response(data, media_type=kind, headers={"Cache-Control": "no-cache"})
+
+    def workspace_info() -> dict[str, object]:
+        prefs = harness.prefs
+        return {
+            "base": str(prefs.base),
+            "default": str(prefs.default_base),
+            "is_default": prefs.is_default,
+            "layout": str(prefs.base / "<id>" / "workspace"),
+        }
+
+    @app.get("/harness/workspace", dependencies=read)
+    async def workspace_base() -> dict[str, object]:
+        return workspace_info()
+
+    @app.put("/harness/workspace", dependencies=write)
+    async def set_workspace_base(body: WorkspaceBase) -> dict[str, object]:
+        try:
+            harness.prefs.set_workspace_base(body.path)
+        except PreferenceError as error:
+            raise HTTPException(422, str(error)) from None
+        return workspace_info()
 
     @app.get("/harness/config", dependencies=read)
     async def config() -> dict[str, object]:
@@ -114,6 +163,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
             "worker": harness.has_lease,
             "notify": list(s.notify_kinds),
             "min_schedule_minutes": s.min_schedule_minutes,
+            "workspace": workspace_info(),
         }
 
     @app.get("/harness/notifications", dependencies=read)
@@ -240,8 +290,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
 
     def workspace_of(mid: str) -> Workspace:
         mission_id(mid)
-        harness.get(mid)
-        return Workspace(harness.store.workspace_path(mid))
+        return Workspace(harness.workspace_dir(harness.get(mid)))
 
     @app.get("/harness/missions/{mid}/files", dependencies=read)
     async def files(mid: str) -> dict[str, object]:

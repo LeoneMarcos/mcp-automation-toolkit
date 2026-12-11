@@ -42,6 +42,9 @@ class Settings:
     lmstudio_model: str = ""  # empty: use the first model LM Studio reports as loaded
     request_timeout: float = 600.0
     home: Path = Path(".harness")
+    # Base folder where missions create their isolated workspaces. None: <home>/missions. A choice
+    # saved from the UI (preferences.json) overrides this.
+    workspaces: Path | None = None
     issues: Path | None = None
     allowed_commands: tuple[str, ...] = tuple(DEFAULT_COMMANDS.split(","))
     command_timeout: int = 60
@@ -75,6 +78,7 @@ class Settings:
         issues_raw = env.get("HARNESS_ISSUES", "").strip()
         issues = Path(issues_raw) if issues_raw else Path("examples/issues.json")
         commands = env.get("HARNESS_ALLOW_COMMANDS", DEFAULT_COMMANDS)
+        raw_workspaces = env.get("HARNESS_WORKSPACES", "").strip()
 
         def optional(name: str) -> int | None:
             return _int(env, name, 1) if env.get(name, "").strip() else None
@@ -105,6 +109,7 @@ class Settings:
             lmstudio_model=env.get("LMSTUDIO_MODEL", "").strip(),
             request_timeout=float(_int(env, "HARNESS_REQUEST_TIMEOUT", 600)),
             home=Path(env.get("HARNESS_HOME", ".harness")),
+            workspaces=Path(raw_workspaces) if raw_workspaces else None,
             issues=issues if issues.is_file() else None,
             allowed_commands=tuple(c.strip().lower() for c in commands.split(",") if c.strip()),
             command_timeout=_int(env, "HARNESS_COMMAND_TIMEOUT", 60),

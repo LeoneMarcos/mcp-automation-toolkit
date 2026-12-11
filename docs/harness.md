@@ -47,10 +47,60 @@ uv run --locked issue-brief-harness
 > evidência literal do corpo de cada uma e escreva report.json e um brief.md para leitura humana.
 
 Para um uso geral, descreva qualquer entrega em arquivos (ex.: "crie um script Python que ordena
-um CSV e um teste que o prove"). Os arquivos ficam em `.harness/missions/<id>/workspace/`.
+um CSV e um teste que o prove"). Os arquivos ficam na **pasta de trabalho** da missão; veja
+"Pasta de trabalho" abaixo (por padrão, `.harness/missions/<id>/workspace/`).
 
 **Contexto:** o Ollama usa `OLLAMA_NUM_CTX` (padrão 16384). No LM Studio o tamanho do contexto é
 definido ao carregar o modelo. Cada tarefa começa com contexto novo; o workspace carrega o estado.
+
+## Pasta de trabalho (onde os arquivos ficam)
+
+A tela **Nova missão** mostra a **pasta base** e deixa você trocá-la antes de iniciar.
+
+- **Estrutura:** cada missão cria a própria pasta isolada em `<pasta base>/<id>/workspace`. O agente
+  só enxerga essa pasta (a fronteira é da ferramenta, como em "A fronteira de isolamento"); o resto
+  da pasta base, e das outras missões, fica fora do alcance dele.
+- **Padrão:** `<HARNESS_HOME>/missions` (por padrão, `.harness/missions`). Com `HARNESS_WORKSPACES`
+  definida, ela vira o padrão.
+- **Trocar:** digite ou cole o caminho **completo** (no Windows, copie a barra de endereço do
+  Explorador de Arquivos, ex.: `C:\Users\voce\missoes`) e saia do campo. A pasta é criada se não
+  existir e testada com uma escrita. Recusados, com o motivo na tela: caminho relativo, raiz do
+  disco, arquivo no lugar de pasta, pasta sem permissão de escrita e pastas dentro do estado interno
+  do harness. **Usar a padrão** desfaz a escolha.
+- **Persiste:** a escolha fica em `<HARNESS_HOME>/preferences.json` e vale após reiniciar. Uma
+  escolha salva vale mais do que `HARNESS_WORKSPACES`. Não mexe em SQLite nem em PostgreSQL.
+- **Missões já criadas não mudam de lugar.** Cada missão grava o caminho exato do próprio
+  workspace ao ser criada, então trocar a pasta base só vale para as missões novas (inclusive as
+  agendadas, que usam a pasta vigente na hora em que disparam). Missões de antes desta mudança
+  continuam em `<HARNESS_HOME>/missions/<id>/workspace`.
+- **Onde ver:** a tela da missão (em andamento e concluída) mostra o caminho exato do workspace,
+  com botão para copiá-lo, e a lista de arquivos gerados.
+
+Só quem tem o token da página (a própria UI) pode trocar a pasta. Escolha uma pasta sua; o agente
+cria e altera arquivos apenas dentro de `<base>/<id>/workspace`, mas roda com as suas permissões
+(veja o aviso sobre `run_command`).
+
+## A interface (visual)
+
+Tailwind v4 com os tokens do shadcn/ui (`--primary`, `--radius`, ...) em `oklch`, claro e escuro
+(segue o sistema; o botão da barra alterna e lembra a escolha), seguindo o Lume Design: peças
+prontas (Button, Card, Badge, Alert, Progress, grupos de opção) adaptadas a HTML puro, Inter
+(variável, OFL) e ícones Lucide (ISC), todos servidos por arquivo local. Uma etapa-guia à esquerda
+(Escopo, Plano, Aprovação, Execução, Validação) mostra onde a missão está e quando é a sua vez.
+Contraste mínimo 5,2:1, foco visível, `prefers-reduced-motion` respeitado e sem rolagem lateral em
+375 px.
+
+- **Sem build em tempo de execução e sem CDN.** O `static/app.css` é gerado uma vez e **versionado**;
+  a página só carrega arquivos do próprio servidor (`/static/...`). A política de segurança da página
+  (`Content-Security-Policy`) proíbe script, estilo e fonte de qualquer outra origem.
+- **Alterou classes ou o tema?** Recompile (precisa de Node 20+, só para desenvolvimento):
+
+  ```bash
+  cd ui && npm ci && npm run build   # gera static/app.css e static/icons.svg
+  ```
+
+  Os fontes ficam em `ui/input.css` (tokens e componentes) e `static/app.js`/`index.html` (classes).
+  Licenças dos ativos de terceiros: `ui/NOTICE.md`.
 
 ## Como o desenho segue as regras do artigo "Unhobbling agent harnesses"
 
@@ -143,4 +193,5 @@ O harness foi pensado para rodar no Windows (PowerShell) e no Linux.
 determinístico) · `durable.py` (inbox, timers, outbox e lease em SQLite/PostgreSQL) · `outbox.py` (dispatcher) · `memory.py` · `models.py` (Pydantic estrito: plano, critérios, missão) · `planner.py` (escopo e
 plano) · `meter.py` (tempo/tokens reais, estimativas, limites) · `workspace.py` (a fronteira) ·
 `tools.py` · `executor.py` · `validator.py` (reusa `check_report`) · `mission.py` (máquina de estados e
-worker, scheduler, dispatcher) · `inbox.py` · `store.py` · `api.py` + `static/index.html` (UI sem build).
+worker, scheduler, dispatcher) · `inbox.py` · `store.py` · `prefs.py` (pasta base escolhida na UI) · `api.py` + `static/` (UI sem build:
+`index.html`, `app.js`, `app.css` compilado, `icons.svg`, `inter.woff2`) · `ui/` (fontes do Tailwind, só em desenvolvimento).

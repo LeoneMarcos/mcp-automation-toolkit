@@ -243,3 +243,6 @@ class Mission(StrictModel):
     usage: dict[str, float] = Field(default_factory=dict)
     error: str | None = None
     schedule_id: str | None = None
+    # Absolute path of this mission's workspace, fixed when it is created. Empty on missions made
+    # before the folder was configurable: those live at <home>/missions/<id>/workspace.
+    workspace: str = ""

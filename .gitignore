@@ -13,3 +13,6 @@ dist/
 
 # Mini harness: missions, workspaces and calibration
 .harness/
+
+# UI build tooling (build time only; the compiled CSS in static/ is committed)
+ui/node_modules/
