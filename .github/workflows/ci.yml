@@ -16,6 +16,20 @@ jobs:
     strategy:
       matrix:
         python: ['3.11', '3.12']
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: issue_brief
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: issue_brief_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U issue_brief -d issue_brief_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      ISSUE_BRIEF_TEST_DATABASE_URL: postgresql://issue_brief:ci@127.0.0.1:5432/issue_brief_test
     steps:
       - uses: actions/checkout@v6
         with:
@@ -36,3 +50,31 @@ jobs:
         run: |
           uv run --locked pytest -q
           uv run --locked issue-brief examples/issues.json --format json
+      - name: Run deterministic evals
+        shell: bash
+        run: uv run --locked issue-brief-eval --output evals-report.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and start PostgreSQL, seed and API
+        run: docker compose up -d --build --wait
+      - name: Smoke test the API
+        run: |
+          curl -fsS http://127.0.0.1:8000/health
+          curl -fsS -X POST http://127.0.0.1:8000/v1/triage | python3 -c "
+          import json, sys
+          body = json.load(sys.stdin)
+          ids = [card['issue_id'] for card in body['recommendations']]
+          assert body['source'] == 'postgres' and ids == [12, 17, 22], body
+          print('triage over PostgreSQL ok:', ids)"
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
