@@ -250,7 +250,7 @@ def test_failures_are_reported_with_a_reason(tmp_path: Path) -> None:
             await approve(h, mission)
             await until(_has(h, "mission_failed"))
             (failed,) = [m for m in await h.state.all_messages() if m.kind == "mission_failed"]
-            assert "criteria" in failed.body.lower()
+            assert "critérios" in failed.body.lower()  # the reason, in the UI's language
 
     run(scenario)
 

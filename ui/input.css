@@ -1,13 +1,13 @@
 /*
- * Harness UI styles. Compiled once, at development time, into
+ * My Harness UI styles. Compiled once, at development time, into
  * src/issue_brief/harness/static/app.css (committed). Nothing builds or fetches at run time.
  *
- * Follows the Lume Design web rules: shadcn/ui token names (--primary, --radius, ...) as CSS
- * variables with a light and a dark set, semantic utilities only (bg-primary, never bg-blue-500),
- * and one place for style: the component classes at the bottom wrap shadcn/ui's anatomy for
- * Button, Input, Card, Badge, Alert and Progress, adapted to plain HTML (no React here).
- * Font: Inter Variable (OFL) via fontsource, vendored as static/inter.woff2. Icons: Lucide (ISC),
- * static/icons.svg.
+ * Lume Design web rules, monochrome variant: shadcn/ui token names (--primary, --radius, ...)
+ * on the neutral base (chroma 0) in light and dark. The only hue is --destructive, for errors,
+ * as in shadcn's neutral theme; success and progress are told apart by icon and weight.
+ * Component classes at the bottom wrap shadcn/ui's anatomy (Button, Input, Card, Badge,
+ * Popover, Sheet) for plain HTML. Font: Inter Variable (OFL, static/inter.woff2).
+ * Icons: Lucide (ISC, static/icons.svg).
  */
 @import "tailwindcss";
 
@@ -25,68 +25,68 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.975 0.004 250);
-  --foreground: oklch(0.22 0.02 255);
+  --radius: 0.75rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.22 0.02 255);
-  --muted: oklch(0.955 0.006 250);
-  --muted-foreground: oklch(0.49 0.02 255);
-  --border: oklch(0.91 0.008 250);
-  --input: oklch(0.86 0.01 250);
-  --primary: oklch(0.5 0.12 215);
+  --card-foreground: oklch(0.145 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.47 0 0);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.87 0 0);
+  --primary: oklch(0.205 0 0);
   --primary-foreground: oklch(0.985 0 0);
-  --accent: oklch(0.94 0.025 215);
-  --accent-foreground: oklch(0.32 0.08 215);
-  --ring: oklch(0.5 0.12 215 / 0.5);
-  --success: oklch(0.48 0.12 160);
-  --warning: oklch(0.5 0.12 70);
-  --destructive: oklch(0.5 0.19 27);
-  --code: oklch(0.96 0.006 250);
+  --accent: oklch(0.955 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --ring: oklch(0.45 0 0 / 0.55);
+  --sidebar: oklch(0.982 0 0);
+  --bubble: oklch(0.955 0 0);
+  --code: oklch(0.975 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
   color-scheme: light;
 }
 
-/* The dark set, written once for the explicit toggle and once for "follow the system". */
+/* The dark set, written once for the toggle and once for "follow the system" without script. */
 .dark {
-  --background: oklch(0.18 0.015 255);
-  --foreground: oklch(0.95 0.005 250);
-  --card: oklch(0.225 0.018 255);
-  --card-foreground: oklch(0.95 0.005 250);
-  --muted: oklch(0.27 0.018 255);
-  --muted-foreground: oklch(0.73 0.02 255);
-  --border: oklch(0.32 0.02 255);
-  --input: oklch(0.38 0.02 255);
-  --primary: oklch(0.76 0.12 205);
-  --primary-foreground: oklch(0.2 0.03 220);
-  --accent: oklch(0.3 0.04 215);
-  --accent-foreground: oklch(0.9 0.04 205);
-  --ring: oklch(0.76 0.12 205 / 0.55);
-  --success: oklch(0.76 0.14 160);
-  --warning: oklch(0.8 0.13 80);
-  --destructive: oklch(0.72 0.17 25);
-  --code: oklch(0.2 0.016 255);
+  --background: oklch(0.155 0 0);
+  --foreground: oklch(0.975 0 0);
+  --card: oklch(0.19 0 0);
+  --card-foreground: oklch(0.975 0 0);
+  --muted: oklch(0.235 0 0);
+  --muted-foreground: oklch(0.72 0 0);
+  --border: oklch(0.28 0 0);
+  --input: oklch(0.34 0 0);
+  --primary: oklch(0.93 0 0);
+  --primary-foreground: oklch(0.2 0 0);
+  --accent: oklch(0.255 0 0);
+  --accent-foreground: oklch(0.975 0 0);
+  --ring: oklch(0.75 0 0 / 0.55);
+  --sidebar: oklch(0.13 0 0);
+  --bubble: oklch(0.245 0 0);
+  --code: oklch(0.13 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
   color-scheme: dark;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {
-    --background: oklch(0.18 0.015 255);
-    --foreground: oklch(0.95 0.005 250);
-    --card: oklch(0.225 0.018 255);
-    --card-foreground: oklch(0.95 0.005 250);
-    --muted: oklch(0.27 0.018 255);
-    --muted-foreground: oklch(0.73 0.02 255);
-    --border: oklch(0.32 0.02 255);
-    --input: oklch(0.38 0.02 255);
-    --primary: oklch(0.76 0.12 205);
-    --primary-foreground: oklch(0.2 0.03 220);
-    --accent: oklch(0.3 0.04 215);
-    --accent-foreground: oklch(0.9 0.04 205);
-    --ring: oklch(0.76 0.12 205 / 0.55);
-    --success: oklch(0.76 0.14 160);
-    --warning: oklch(0.8 0.13 80);
-    --destructive: oklch(0.72 0.17 25);
-    --code: oklch(0.2 0.016 255);
+    --background: oklch(0.155 0 0);
+    --foreground: oklch(0.975 0 0);
+    --card: oklch(0.19 0 0);
+    --card-foreground: oklch(0.975 0 0);
+    --muted: oklch(0.235 0 0);
+    --muted-foreground: oklch(0.72 0 0);
+    --border: oklch(0.28 0 0);
+    --input: oklch(0.34 0 0);
+    --primary: oklch(0.93 0 0);
+    --primary-foreground: oklch(0.2 0 0);
+    --accent: oklch(0.255 0 0);
+    --accent-foreground: oklch(0.975 0 0);
+    --ring: oklch(0.75 0 0 / 0.55);
+    --sidebar: oklch(0.13 0 0);
+    --bubble: oklch(0.245 0 0);
+    --code: oklch(0.13 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
     color-scheme: dark;
   }
 }
@@ -107,14 +107,15 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-ring: var(--ring);
-  --color-success: var(--success);
-  --color-warning: var(--warning);
-  --color-destructive: var(--destructive);
+  --color-sidebar: var(--sidebar);
+  --color-bubble: var(--bubble);
   --color-code: var(--code);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --color-destructive: var(--destructive);
+  --radius-sm: calc(var(--radius) - 6px);
+  --radius-md: calc(var(--radius) - 4px);
+  --radius-lg: calc(var(--radius) - 2px);
+  --radius-xl: var(--radius);
+  --radius-2xl: calc(var(--radius) + 6px);
 }
 
 @layer base {
@@ -135,12 +136,12 @@
     display: none !important;
   }
   ::selection {
-    @apply bg-accent text-accent-foreground;
+    @apply bg-primary text-primary-foreground;
   }
 }
 
 @layer components {
-  /* Icons are <svg class="icon"><use href="/static/icons.svg#name"/></svg>; size with size-*. */
+  /* Icons: <svg class="icon"><use href="/static/icons.svg#name"/></svg>; size with size-*. */
   .icon {
     @apply size-4 shrink-0;
     fill: none;
@@ -149,42 +150,43 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  .spin {
+    @apply animate-spin motion-reduce:animate-none;
+  }
 
-  /* Button: default | outline | ghost | destructive, one size scale. */
+  /* Button: default | outline | ghost | destructive; sizes sm, icon. */
   .btn {
-    @apply inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-md
-      border border-transparent bg-primary px-4 text-sm font-medium whitespace-nowrap
-      text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none
-      disabled:opacity-50 motion-reduce:transition-none max-sm:min-h-11;
+    @apply inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg
+      border border-transparent bg-primary px-3.5 text-sm font-medium whitespace-nowrap
+      text-primary-foreground transition-colors hover:bg-primary/88 disabled:pointer-events-none
+      disabled:opacity-40 motion-reduce:transition-none max-sm:min-h-11;
   }
   .btn-outline {
-    @apply border-input bg-card text-foreground hover:bg-accent hover:text-accent-foreground;
+    @apply border-input bg-card text-foreground hover:bg-accent;
   }
   .btn-ghost {
-    @apply bg-transparent text-foreground hover:bg-accent hover:text-accent-foreground;
+    @apply bg-transparent text-foreground hover:bg-accent;
   }
   .btn-destructive {
-    @apply border-destructive/40 bg-transparent text-destructive hover:bg-destructive/10;
+    @apply border-destructive/35 bg-transparent text-destructive hover:bg-destructive/8;
   }
   .btn-sm {
-    @apply h-8 px-3 text-[13px] max-sm:min-h-11;
+    @apply h-8 px-2.5 text-[13px] max-sm:min-h-10;
   }
   .btn-icon {
-    @apply size-10 px-0 max-sm:min-w-11;
+    @apply size-9 px-0 max-sm:size-11;
   }
 
-  /* Input, Textarea, Select share one field look. */
   .field {
-    @apply w-full rounded-md border border-input bg-card px-3 text-sm text-foreground
-      shadow-xs transition-colors placeholder:text-muted-foreground
-      disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
+    @apply w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground
+      transition-colors placeholder:text-muted-foreground disabled:cursor-not-allowed
+      disabled:opacity-50 motion-reduce:transition-none;
   }
-  input.field,
-  select.field {
-    @apply h-10 max-sm:h-11;
+  input.field {
+    @apply h-9 max-sm:h-11;
   }
   textarea.field {
-    @apply min-h-28 resize-y py-2.5 leading-relaxed;
+    @apply min-h-20 resize-y py-2 leading-relaxed;
   }
   .field[aria-invalid="true"] {
     @apply border-destructive;
@@ -199,74 +201,29 @@
     @apply mt-1.5 text-[13px] [overflow-wrap:anywhere] text-destructive;
   }
 
-  /* Card: header / content, with a hairline between. */
   .card {
-    @apply rounded-xl border bg-card text-card-foreground shadow-xs;
+    @apply rounded-xl border bg-card text-card-foreground;
   }
-  .card-header {
-    @apply flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-5 py-3.5;
-  }
-  .card-title {
-    @apply text-[15px] font-semibold tracking-tight;
-  }
-  .card-body {
-    @apply px-5 py-4;
-  }
-
-  /* Badge: neutral | primary | success | warning | destructive. */
   .badge {
-    @apply inline-flex items-center gap-1.5 rounded-full border border-transparent bg-muted px-2.5
-      py-0.5 text-xs font-medium whitespace-nowrap text-muted-foreground;
+    @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium
+      whitespace-nowrap text-muted-foreground;
   }
-  .badge-primary {
-    @apply bg-accent text-accent-foreground;
+  .badge-solid {
+    @apply border-transparent bg-primary text-primary-foreground;
   }
-  .badge-success {
-    @apply bg-success/12 text-success;
-  }
-  .badge-warning {
-    @apply bg-warning/14 text-warning;
-  }
-  .badge-destructive {
-    @apply bg-destructive/12 text-destructive;
-  }
-
-  /* Alert: icon + text, tinted. */
-  .alert {
-    @apply flex items-start gap-3 rounded-lg border bg-muted/60 px-4 py-3 text-sm;
-  }
-  .alert-warning {
-    @apply border-warning/30 bg-warning/10;
-  }
-  .alert-destructive {
-    @apply border-destructive/30 bg-destructive/8 text-destructive;
-  }
-
-  /* Progress: a track and a bar whose width the script sets. */
-  .progress {
-    @apply h-1.5 w-full overflow-hidden rounded-full bg-muted;
-  }
-  .progress > div {
-    @apply h-full rounded-full bg-primary transition-[width] duration-500 motion-reduce:transition-none;
-  }
-  .progress.is-warn > div {
-    @apply bg-warning;
-  }
-
-  /* Code and paths: the only place the mono family is used. */
   .path {
     @apply rounded-md bg-code px-2 py-1 font-mono text-[12.5px] break-all text-foreground;
   }
-  .log {
-    @apply max-h-72 overflow-auto rounded-lg bg-code p-3 font-mono text-[12.5px] leading-relaxed;
+  .kbd-list {
+    @apply space-y-1 font-mono text-[12.5px] leading-relaxed text-muted-foreground;
   }
 
   /* Segmented choice (2-7 options is a toggle group, not a dropdown). */
   .segmented {
-    @apply inline-flex w-full rounded-md border border-input bg-muted p-0.5;
+    @apply inline-flex w-full rounded-lg bg-muted p-0.5;
   }
   .segmented label {
-    @apply flex-1 cursor-pointer rounded-sm px-3 py-1.5 text-center text-sm font-medium
+    @apply flex-1 cursor-pointer rounded-md px-2.5 py-1.5 text-center text-[13px] font-medium
       text-muted-foreground transition-colors has-checked:bg-card has-checked:text-foreground
       has-checked:shadow-xs has-focus-visible:outline-2 has-focus-visible:outline-ring
       motion-reduce:transition-none max-sm:py-2.5;
@@ -277,60 +234,135 @@
 
   /* A question option: the whole row is the target. */
   .choice {
-    @apply flex cursor-pointer items-start gap-3 rounded-lg border bg-card px-3.5 py-3 text-sm
-      transition-colors hover:bg-accent/60 has-checked:border-primary has-checked:bg-accent
+    @apply flex cursor-pointer items-start gap-3 rounded-lg border bg-card px-3.5 py-2.5 text-sm
+      transition-colors hover:bg-accent has-checked:border-foreground has-checked:bg-accent
       has-focus-visible:outline-2 has-focus-visible:outline-ring motion-reduce:transition-none;
   }
   .choice input {
-    @apply mt-0.5 size-4 shrink-0 accent-primary;
+    @apply mt-[3px] size-4 shrink-0 accent-foreground;
   }
 
-  /* Stage rail: the one memorable element. A vertical map of the mission that fills in. */
-  .rail {
-    @apply flex gap-1 lg:flex-col lg:gap-0;
+  /* ---- chat ---------------------------------------------------------------------------- */
+  .thread {
+    @apply mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-6 pb-10;
   }
-  .stage {
-    @apply relative flex flex-1 items-center gap-3 rounded-md px-2 py-2 text-sm text-muted-foreground
-      lg:flex-none lg:py-2.5;
+  .msg-user {
+    @apply ml-auto max-w-[85%] rounded-2xl rounded-br-md bg-bubble px-4 py-2.5
+      [overflow-wrap:anywhere] whitespace-pre-wrap;
   }
-  .stage .dot {
-    @apply grid size-7 shrink-0 place-items-center rounded-full border border-input bg-card
+  .msg-agent {
+    @apply flex gap-3;
+  }
+  .avatar {
+    @apply mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-primary
+      text-primary-foreground;
+  }
+  .msg-body {
+    @apply min-w-0 flex-1 space-y-3;
+  }
+  .note {
+    @apply flex items-center gap-2 pl-10 text-[13px] text-muted-foreground;
+  }
+  .chat-card {
+    @apply overflow-hidden rounded-xl border bg-card;
+  }
+  .chat-card-head {
+    @apply flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-3;
+  }
+  .chat-card-title {
+    @apply text-[15px] font-semibold tracking-tight;
+  }
+  .chat-card-body {
+    @apply px-4 py-3.5;
+  }
+  .chat-card-foot {
+    @apply flex flex-wrap items-center gap-2 border-t bg-muted/60 px-4 py-3;
+  }
+  .meta {
+    @apply text-[13px] text-muted-foreground;
+  }
+
+  /* Task group: a collapsible block with the tool calls the agent made. */
+  details.group {
+    @apply rounded-xl border bg-card;
+  }
+  details.group > summary {
+    @apply flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 text-sm;
+  }
+  details.group > summary::-webkit-details-marker {
+    display: none;
+  }
+  details.group > summary .chev {
+    @apply ml-auto text-muted-foreground transition-transform motion-reduce:transition-none;
+  }
+  details.group[open] > summary .chev {
+    @apply rotate-180;
+  }
+  details.group > .group-body {
+    @apply space-y-2 border-t px-4 py-3;
+  }
+  .tool-row {
+    @apply flex items-baseline gap-2 font-mono text-[12.5px] leading-relaxed
       text-muted-foreground;
   }
-  .stage .name {
-    @apply max-sm:sr-only;
+  .thinking {
+    @apply rounded-lg border-l-2 border-foreground/25 bg-muted/60 px-3 py-2 text-[13px]
+      leading-relaxed whitespace-pre-wrap text-muted-foreground italic;
   }
-  .stage[data-state="current"] {
-    @apply font-medium text-foreground;
+  .dots span {
+    @apply inline-block size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse;
   }
-  .stage[data-state="current"] .dot {
-    @apply border-primary bg-primary text-primary-foreground;
+  .dots span:nth-child(2) {
+    animation-delay: 0.2s;
   }
-  .stage[data-state="waiting"] .dot {
-    @apply border-warning bg-warning/15 text-warning;
-  }
-  .stage[data-state="done"] {
-    @apply text-foreground;
-  }
-  .stage[data-state="done"] .dot {
-    @apply border-success/50 bg-success/12 text-success;
-  }
-  .stage[data-state="failed"] .dot {
-    @apply border-destructive/50 bg-destructive/12 text-destructive;
-  }
-  .stage:not(:last-child)::after {
-    content: "";
-    @apply absolute top-full left-[1.1rem] hidden h-2 w-px bg-border lg:block;
+  .dots span:nth-child(3) {
+    animation-delay: 0.4s;
   }
 
-  /* Tabs inside the settings dialog. */
+  /* Composer: the chat input with its model and folder pickers. */
+  .composer {
+    @apply rounded-2xl border bg-card shadow-sm transition-shadow focus-within:border-foreground/30
+      motion-reduce:transition-none;
+  }
+  .composer textarea {
+    @apply block max-h-60 min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3.5 pb-1
+      text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground;
+  }
+  .chip {
+    @apply inline-flex h-8 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border
+      border-transparent px-2.5 text-[13px] font-medium text-muted-foreground transition-colors
+      hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground
+      motion-reduce:transition-none max-sm:min-h-10;
+  }
+  .chip:disabled {
+    @apply cursor-default hover:bg-transparent hover:text-muted-foreground;
+  }
+  .chip:disabled .chip-chev {
+    display: none;
+  }
+  .popover {
+    @apply absolute bottom-full left-0 z-20 mb-2 w-[min(26rem,calc(100vw-2rem))] rounded-xl
+      border bg-card p-4 shadow-lg max-sm:right-0 max-sm:w-auto;
+  }
+  .statusbar {
+    @apply mx-auto mb-2 flex w-full max-w-3xl flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[13px];
+  }
+  .counter {
+    @apply inline-flex items-center gap-1 tabular-nums text-muted-foreground;
+  }
+
+  /* Sidebar list of missions. */
+  .side-item {
+    @apply flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm
+      text-foreground/85 hover:bg-accent aria-[current=page]:bg-accent
+      aria-[current=page]:font-medium aria-[current=page]:text-foreground;
+  }
+
   .tab {
     @apply -mb-px cursor-pointer border-b-2 border-transparent px-3 py-2 text-sm font-medium
-      text-muted-foreground hover:text-foreground aria-selected:border-primary
+      text-muted-foreground hover:text-foreground aria-selected:border-foreground
       aria-selected:text-foreground;
   }
-
-  /* A row in a list: hairline between rows, no nested cards. */
   .row {
     @apply flex flex-wrap items-start gap-x-3 gap-y-1 border-t py-3 first:border-t-0;
   }
@@ -339,7 +371,12 @@
     @apply m-0 ml-auto h-dvh max-h-none w-full max-w-lg border-l bg-card p-0 text-card-foreground
       shadow-xl;
   }
-  dialog.sheet::backdrop {
-    background: oklch(0.2 0.02 255 / 0.45);
+  dialog.modal {
+    @apply m-auto max-h-[85dvh] w-[min(46rem,calc(100vw-2rem))] rounded-xl border bg-card p-0
+      text-card-foreground shadow-xl;
+  }
+  dialog.sheet::backdrop,
+  dialog.modal::backdrop {
+    background: oklch(0 0 0 / 0.45);
   }
 }

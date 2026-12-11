@@ -43,10 +43,22 @@ class Usage(BaseModel):
 class Reply(BaseModel):
     message: ChatMessage
     usage: Usage
+    thinking: str = ""  # the model's own reasoning, when the server returns it
+
+
+MAX_THINKING_CHARS = 2000
 
 
 class BackendError(Exception):
     """A readable message about the local model server, safe to show in the UI."""
+
+
+class SchemaError(BackendError):
+    """The model kept replying in the wrong shape. `detail` is for the server log, not the UI."""
+
+    def __init__(self, schema: str, detail: str) -> None:
+        super().__init__(f"The model did not produce a valid {schema}.")
+        self.schema, self.detail = schema, detail
 
 
 class LLM(Protocol):
@@ -80,6 +92,15 @@ def loopback_origin(url: str, label: str) -> str:
 
 def strip_thinking(text: str) -> str:
     return THINK.sub("", text).strip()
+
+
+def thinking_of(message: dict[str, object], *fields: str) -> str:
+    """Reasoning the server returned in a field of its own, or inline as <think> tags."""
+    parts = [str(message.get(f) or "") for f in fields]
+    parts += [m.group(0) for m in THINK.finditer(str(message.get("content") or ""))]
+    text = "\n".join(p for p in parts if p.strip())
+    text = re.sub(r"</?think>", "", text).strip()
+    return text[:MAX_THINKING_CHARS]
 
 
 def inline_schema(model: type[BaseModel]) -> dict[str, object]:
@@ -184,7 +205,7 @@ class OllamaLLM:
             completion_tokens=int(document.get("eval_count") or 0),
             seconds=perf_counter() - started,
         )
-        return Reply(message=reply, usage=usage)
+        return Reply(message=reply, usage=usage, thinking=thinking_of(message, "thinking"))
 
     @staticmethod
     def wire(message: ChatMessage) -> dict[str, object]:
@@ -276,7 +297,8 @@ class LMStudioLLM:
             completion_tokens=int(raw_usage.get("completion_tokens") or 0),
             seconds=perf_counter() - started,
         )
-        return Reply(message=reply, usage=usage)
+        thinking = thinking_of(message, "reasoning_content", "reasoning")
+        return Reply(message=reply, usage=usage, thinking=thinking)
 
     @staticmethod
     def wire(message: ChatMessage) -> dict[str, object]:
@@ -376,8 +398,10 @@ async def structured(
     effort: Effort,
     attempts: int = 2,
     check: Callable[[T], None] | None = None,
+    on_retry: Callable[[str], None] | None = None,
 ) -> tuple[T, list[Usage]]:
-    """Ask for schema-shaped JSON. A bad reply goes back once with the specific validation error."""
+    """Ask for schema-shaped JSON. A bad reply goes back once with the specific validation errors.
+    Drafts the model writes normalise what a small model commonly leaves out (see models.py)."""
     history = list(messages)
     usages: list[Usage] = []
     problem = ""
@@ -391,16 +415,33 @@ async def structured(
                 check(value)
             return value, usages
         except (ValidationError, ValueError) as error:
-            problem = str(error)[:600]
+            problem = describe_problem(error)
+            if on_retry is not None:
+                on_retry(problem)
             history = [
                 *history,
                 reply.message,
                 ChatMessage(
                     role="user",
-                    content=f"That reply did not match the schema: {problem}\nReply again.",
+                    content=(
+                        f"That reply did not match the schema:\n{problem}\n"
+                        "Reply again with the complete JSON."
+                    ),
                 ),
             ]
-    raise BackendError(f"The model did not produce a valid {schema.__name__}: {problem}")
+    raise SchemaError(schema.__name__, problem)
+
+
+def describe_problem(error: Exception) -> str:
+    """One short line per problem (`tasks.0.done_when: Field required`), which a small model can
+    act on better than pydantic's full report."""
+    if isinstance(error, ValidationError):
+        lines = []
+        for item in error.errors()[:12]:
+            where = ".".join(str(part) for part in item["loc"]) or "(top level)"
+            lines.append(f"- {where}: {item['msg']}")
+        return "\n".join(lines)
+    return str(error)[:600]
 
 
 def extract_json(text: str) -> str:

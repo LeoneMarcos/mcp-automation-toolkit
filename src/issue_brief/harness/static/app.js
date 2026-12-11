@@ -1,10 +1,27 @@
-// Harness UI. Plain browser JavaScript, no build step. Everything the model or the server sends is
-// put on the page with textContent, never as HTML.
+// My Harness UI. Plain browser JavaScript, no build step. Everything the model or the server sends
+// is put on the page with textContent, never parsed as HTML.
+//
+// The conversation is rebuilt from the mission and its event log on every poll, as a list of
+// keyed items. An item's node is only replaced when its signature changes, so a card the person
+// is typing into (answers, a plan revision) is never thrown away under them.
 "use strict";
 
 const TOKEN = document.querySelector('meta[name="harness-token"]').content;
 const $ = (id) => document.getElementById(id);
-const S = { mid: null, after: 0, timer: null, planKey: "", questionKey: "", pending: null, base: null };
+const S = {
+  cfg: null, base: null, mid: null, mission: null, events: [], after: 0, timer: null,
+  nodes: new Map(), open: {}, files: {}, revising: false, busy: false, seen: 0, clock: null,
+};
+
+const BACKENDS = { offline: "Offline (teste)", ollama: "Ollama", lmstudio: "LM Studio" };
+const EFFORTS = { low: "Baixo", medium: "Médio", high: "Alto" };
+const TERMINAL = ["done", "failed", "cancelled"];
+const WORKING = ["scoping", "planning", "executing", "validating"];
+const PHASE = {
+  scoping: "Avaliando o escopo", clarifying: "Esperando suas respostas", planning: "Montando o plano",
+  awaiting_approval: "Esperando sua aprovação", executing: "Executando", validating: "Validando",
+  done: "Concluída", failed: "Não concluída", cancelled: "Cancelada",
+};
 
 // ---- small DOM helpers ------------------------------------------------------------------------
 function h(tag, props, ...kids) {
@@ -16,395 +33,788 @@ function h(tag, props, ...kids) {
     else if (k.startsWith("on")) e[k] = v;
     else e.setAttribute(k, v === true ? "" : v);
   }
-  for (const kid of kids.flat()) if (kid !== undefined && kid !== null) e.append(kid);
+  for (const kid of kids.flat()) if (kid !== undefined && kid !== null && kid !== false) e.append(kid);
   return e;
 }
-function icon(name, cls) {
-  const NS = "http://www.w3.org/2000/svg";
+const NS = "http://www.w3.org/2000/svg";
+function svgUse(href, cls, label) {
   const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "icon" + (cls ? " " + cls : ""));
-  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", cls);
+  if (label) { svg.setAttribute("role", "img"); svg.setAttribute("aria-label", label); }
+  else svg.setAttribute("aria-hidden", "true");
+  if (href === "#mark") svg.setAttribute("viewBox", "0 0 32 32");
   const use = document.createElementNS(NS, "use");
-  use.setAttribute("href", "/static/icons.svg#" + name);
+  use.setAttribute("href", href);
   svg.append(use);
   return svg;
 }
-const clear = (node) => node.replaceChildren();
-const show = (node, on) => node.classList.toggle("hidden", !on);
+const icon = (name, cls) => svgUse("/static/icons.svg#" + name, "icon" + (cls ? " " + cls : ""));
+const spinner = (cls) => icon("loader-circle", "spin " + (cls || ""));
 
-async function api(path, method = "GET", body) {
-  const r = await fetch("/harness" + path, {
-    method,
-    headers: { "content-type": "application/json", "x-harness-token": TOKEN },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await r.text();
-  let data = {};
-  try { data = JSON.parse(text); } catch { data = text; }
-  if (!r.ok) {
-    const d = data && data.detail;
-    throw new Error(d ? (typeof d === "string" ? d : JSON.stringify(d)) : r.statusText);
+function fmt(s) {
+  s = Math.max(0, Math.round(s || 0));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "min " + String(s % 60).padStart(2, "0") + "s";
+  return Math.floor(s / 3600) + "h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "min";
+}
+const num = (n) => Math.round(n || 0).toLocaleString("pt-BR");
+const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+
+// ---- server calls -----------------------------------------------------------------------------
+// Errors come back as one short sentence. A validation dump from the server is never shown.
+function friendly(status, data) {
+  const d = data && data.detail;
+  if (typeof d === "string" && d) return d;
+  if (Array.isArray(d)) return "Algum campo está fora do formato esperado. Confira o texto e tente de novo.";
+  if (status === 403) return "Acesso recusado. Recarregue a página.";
+  if (status >= 500) return "O harness encontrou um erro. O detalhe está no log do servidor.";
+  return "Não deu certo. Tente de novo.";
+}
+async function api(path, method = "GET", body, raw = false) {
+  let r;
+  try {
+    r = await fetch("/harness" + path, {
+      method,
+      headers: { "content-type": "application/json", "x-harness-token": TOKEN },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Sem conexão com o harness. Ele está rodando?");
   }
+  const text = await r.text();
+  if (raw && r.ok) return text;
+  let data = null;
+  try { data = JSON.parse(text); } catch { data = null; }
+  if (!r.ok) throw new Error(friendly(r.status, data));
   return data;
 }
 
-const fmt = (s) => { s = Math.max(0, Math.round(s)); return s < 60 ? s + "s" : Math.floor(s / 60) + "min " + String(s % 60).padStart(2, "0") + "s"; };
-const num = (n) => Math.round(n).toLocaleString("pt-BR");
-
-const LABEL = {
-  scoping: "Avaliando o escopo", clarifying: "Aguardando suas respostas", planning: "Gerando o plano",
-  awaiting_approval: "Aguardando sua aprovação", executing: "Executando", validating: "Validando o resultado",
-  done: "Concluída", failed: "Falhou", cancelled: "Cancelada",
-};
-const TONE = {
-  scoping: "badge-primary", planning: "badge-primary", executing: "badge-primary", validating: "badge-primary",
-  clarifying: "badge-warning", awaiting_approval: "badge-warning", done: "badge-success",
-  failed: "badge-destructive", cancelled: "",
-};
-const BACKENDS = { offline: "Offline (teste)", ollama: "Ollama", lmstudio: "LM Studio" };
-const EFFORTS = { low: "Baixo", medium: "Médio", high: "Alto" };
-const DONE = ["done", "failed", "cancelled"];
-
-// ---- stage rail -------------------------------------------------------------------------------
-const STAGES = [
-  ["Escopo", "circle-help"], ["Plano", "list-checks"], ["Aprovação", "hand"],
-  ["Execução", "terminal"], ["Validação", "shield-check"],
-];
-// Which stage a mission is in, and whether that stage is waiting on the person.
-function stagePosition(m) {
-  if (!m) return { index: -1, state: "current" };
-  switch (m.phase) {
-    case "scoping": return { index: 0, state: "current" };
-    case "clarifying": return { index: 0, state: "waiting" };
-    case "planning": return { index: 1, state: "current" };
-    case "awaiting_approval": return { index: 2, state: "waiting" };
-    case "executing": return { index: 3, state: "current" };
-    case "validating": return { index: 4, state: "current" };
-    case "done": return { index: 5, state: "done" };
-    default: {
-      const index = m.validations.length ? 4 : m.approved_hash ? 3 : m.plan ? 2 : m.clarification_rounds ? 1 : 0;
-      return { index, state: m.phase === "failed" ? "failed" : "stopped" };
-    }
-  }
-}
-function renderRail(m) {
-  const { index, state } = stagePosition(m);
-  const rail = $("rail"); clear(rail);
-  STAGES.forEach(([name, ic], i) => {
-    const s = i < index ? "done" : i === index ? state : "todo";
-    const dot = h("span", { class: "dot" }, icon(s === "done" ? "check" : s === "failed" ? "x" : ic));
-    rail.append(h("li", { class: "stage", title: name, "data-state": s === "stopped" ? "todo" : s, "aria-current": s === "current" || s === "waiting" ? "step" : false },
-      dot, h("span", { class: "name", text: name })));
-  });
-}
-
-// ---- start screen -----------------------------------------------------------------------------
+// ---- model and folder pickers (the composer) --------------------------------------------------
 function radios(host, name, options, selected, onchange) {
-  clear(host);
+  host.replaceChildren();
   for (const [value, label] of Object.entries(options)) {
     const input = h("input", { type: "radio", name, value, checked: value === selected });
-    input.onchange = () => { if (onchange) onchange(value); updateSchedWith(); };
+    input.onchange = () => onchange(value);
     host.append(h("label", {}, input, h("span", { text: label })));
   }
 }
 const chosen = (name) => document.querySelector("input[name=" + name + "]:checked").value;
 
-async function init() {
-  renderRail(null);
-  $("theme").onclick = () => window.harnessTheme.toggle();
-  const cfg = await api("/config");
-  radios($("backend"), "backend", BACKENDS, cfg.backend, loadModels);
-  radios($("effort"), "effort", EFFORTS, cfg.effort);
-  $("engine").textContent = (cfg.worker ? "Worker ativo" : "Sem worker") + " · " + cfg.state;
-  setBase(cfg.workspace);
-  await loadModels();
-  const open = new URLSearchParams(location.search).get("mission");
-  if (open) { S.mid = open; poll(); } else { loadRecent(); }
-  updateSchedWith();
+function choice() {
+  return { backend: chosen("backend"), model: $("model").value.trim(), effort: chosen("effort") };
 }
-async function loadModels() {
-  const b = chosen("backend"); clear($("models")); $("backendNote").textContent = "";
-  try {
-    const r = await api("/models/" + b);
-    for (const m of r.models) $("models").append(new Option(m));
-    $("backendNote").textContent = r.error ? r.error : r.models.length + " modelo(s) disponível(is) neste backend.";
-  } catch (e) { $("backendNote").textContent = e.message; }
+function modelText(backend, model) {
+  return backend === "offline" ? BACKENDS.offline : model || BACKENDS[backend] + " (padrão)";
 }
-async function loadRecent() {
-  try {
-    const list = (await api("/missions")).slice(0, 6);
-    show($("recent"), list.length > 0);
-    const box = $("recentList"); clear(box);
-    for (const m of list) {
-      const open = h("button", { class: "btn btn-ghost btn-sm ml-auto", type: "button", text: "Abrir" });
-      open.onclick = () => openMission(m.id);
-      box.append(h("div", { class: "row items-center" },
-        h("span", { class: "badge " + (TONE[m.phase] || ""), text: LABEL[m.phase] || m.phase }),
-        h("span", { class: "min-w-0 flex-1 truncate text-sm", text: m.text }), open));
-    }
-  } catch (e) { /* the list is a convenience */ }
-}
-function openMission(id) {
-  S.mid = id; S.after = 0; S.planKey = ""; S.questionKey = "";
-  clear($("log")); history.replaceState(null, "", "?mission=" + id); poll();
+function shortPath(p) {
+  const parts = String(p).split(/[\\/]+/).filter(Boolean);
+  const sep = String(p).includes("\\") ? "\\" : "/";
+  return parts.length <= 2 ? p : "…" + sep + parts.slice(-2).join(sep);
 }
 
-// ---- workspace base folder --------------------------------------------------------------------
+async function pickBackend(backend) {
+  const cfg = S.cfg;
+  $("model").value = backend === "ollama" ? cfg.ollama_model : backend === "lmstudio" ? cfg.lmstudio_model : "";
+  $("model").disabled = backend === "offline";
+  await loadModels();
+  refreshComposer();
+}
+async function loadModels() {
+  const backend = chosen("backend"), list = $("models"), note = $("backendNote");
+  list.replaceChildren(); note.textContent = "";
+  if (backend === "offline") { note.textContent = "Modelo de teste embutido: não precisa de servidor."; return; }
+  note.textContent = "Procurando modelos…";
+  try {
+    const r = await api("/models/" + backend);
+    for (const m of r.models) list.append(h("option", { value: m }));
+    note.textContent = r.error ? "Não encontrei o servidor do " + BACKENDS[backend] + ". Ele está aberto?"
+      : plural(r.models.length, "modelo instalado", "modelos instalados") + ". Digite ou escolha.";
+  } catch (e) { note.textContent = e.message; }
+}
+
 function setBase(info) {
   S.base = info;
-  $("base").value = info.base; $("base").removeAttribute("aria-invalid");
+  $("base").value = info.base; $("base").removeAttribute("aria-invalid"); $("baseErr").textContent = "";
   $("baseKind").textContent = info.is_default ? "Padrão" : "Personalizada";
-  $("baseKind").className = "badge " + (info.is_default ? "" : "badge-primary");
-  show($("baseReset"), !info.is_default);
-  $("baseHint").textContent = "Cada missão cria a própria pasta isolada em: " + info.layout.replace("<id>", "‹id›") +
-    ". Cole o caminho completo; se a pasta não existir, ela é criada.";
-  $("baseErr").textContent = "";
+  $("baseReset").hidden = info.is_default;
+  $("baseHint").textContent = "Cada missão ganha a própria pasta: " + info.layout.replace("<id>", "‹id›") +
+    ". Cole o caminho completo; se não existir, ela é criada. Vale para as próximas missões.";
+  refreshComposer();
 }
 async function saveBase(path) {
   $("baseErr").textContent = ""; $("base").removeAttribute("aria-invalid");
-  try { setBase(await api("/workspace", "PUT", { path })); return true; }
+  try { setBase(await api("/workspace", "PUT", { path })); togglePop("folderPop", false); return true; }
   catch (e) { $("baseErr").textContent = e.message; $("base").setAttribute("aria-invalid", "true"); return false; }
 }
-$("base").onchange = () => { if ($("base").value.trim() !== S.base.base) saveBase($("base").value); };
+
+const POPS = { modelPop: "modelChip", folderPop: "folderChip" };
+function togglePop(id, open) {
+  const pop = $(id), on = open === undefined ? pop.hidden : open;
+  for (const other of Object.keys(POPS)) if (other !== id && on) togglePop(other, false);
+  pop.hidden = !on; $(POPS[id]).setAttribute("aria-expanded", String(on));
+  if (on) (pop.querySelector("input:not([disabled]):not([type=radio])") || pop).focus?.();
+}
+$("modelChip").onclick = (e) => { e.stopPropagation(); togglePop("modelPop"); };
+$("folderChip").onclick = (e) => { e.stopPropagation(); togglePop("folderPop"); };
+for (const id of Object.keys(POPS)) $(id).addEventListener("click", (e) => e.stopPropagation());
+$("model").oninput = () => refreshComposer();
+$("baseSave").onclick = () => saveBase($("base").value);
+$("base").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); saveBase($("base").value); } };
 $("baseReset").onclick = () => saveBase(null);
 
-$("go").onclick = async () => {
-  $("startErr").textContent = "";
-  if ($("base").value.trim() !== S.base.base && !(await saveBase($("base").value))) return;
+// ---- composer -------------------------------------------------------------------------------
+// What Enter does depends on the open mission: start one, revise its plan, or nothing while the
+// model works (then the button stops the mission instead).
+function mode() {
+  const m = S.mission;
+  if (!m || TERMINAL.includes(m.phase)) return "new";
+  if (m.phase === "awaiting_approval") return "revise";
+  if (m.phase === "clarifying") return "answer";
+  return "busy";
+}
+function refreshComposer() {
+  if (!S.cfg || !S.base) return;
+  const md = mode(), m = S.mission, input = $("input"), fresh = md === "new";
+  const backend = fresh ? chosen("backend") : m.backend, model = fresh ? $("model").value.trim() : m.model;
+  $("modelLabel").textContent = modelText(backend, model);
+  $("modelChip").title = fresh ? "Modelo e esforço · esforço " + EFFORTS[chosen("effort")].toLowerCase()
+    : "Definido no início desta missão: " + modelText(m.backend, m.model) + " · esforço " + EFFORTS[m.effort].toLowerCase();
+  $("folderLabel").textContent = fresh ? shortPath(S.base.base) : shortPath(m.workspace);
+  $("folderChip").title = fresh ? "Pasta das missões: " + S.base.base : "Pasta desta missão: " + m.workspace;
+  $("modelChip").disabled = $("folderChip").disabled = !fresh;
+  if (!fresh) { togglePop("modelPop", false); togglePop("folderPop", false); }
+
+  input.disabled = md === "busy" || md === "answer";
+  input.placeholder = {
+    new: m ? "Descreva uma nova missão…" : "Descreva a missão…",
+    revise: "Peça um ajuste no plano…",
+    answer: "Responda às perguntas no cartão acima",
+    busy: "O modelo está trabalhando…",
+  }[md];
+  $("send").hidden = md === "busy";
+  $("stop").hidden = md !== "busy";
+  $("send").disabled = S.busy || input.disabled || !input.value.trim();
+  $("send").setAttribute("aria-label", md === "revise" ? "Pedir ajuste no plano" : "Começar missão");
+
+  const hint = $("composerHint"); hint.replaceChildren();
+  if (md === "new") {
+    const change = h("button", { class: "cursor-pointer font-medium text-foreground underline-offset-2 hover:underline", type: "button", text: "Trocar pasta" });
+    change.onclick = (e) => { e.stopPropagation(); togglePop("folderPop", true); };
+    hint.append(h("span", { text: "Os arquivos vão para " + S.base.layout.replace("<id>", "‹id›") + " · " }), change);
+    hint.title = S.base.layout;
+  } else {
+    hint.title = "";
+    hint.textContent = {
+      revise: "Enter envia o pedido de ajuste. Para executar, use “Aprovar e executar” no plano.",
+      answer: "As respostas vão no cartão de perguntas, acima.",
+      busy: "Pode parar quando quiser: o que já foi feito fica na pasta da missão.",
+    }[md];
+  }
+}
+function autosize() {
+  const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 240) + "px";
+}
+$("input").addEventListener("input", () => { autosize(); refreshComposer(); });
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); }
+});
+$("composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("input").value.trim(), md = mode();
+  if (!text || S.busy || md === "busy" || md === "answer") return;
+  S.busy = true; refreshComposer();
   try {
-    const m = await api("/missions", "POST", {
-      mission: $("mission").value, backend: chosen("backend"), model: $("model").value, effort: chosen("effort"),
-    });
-    openMission(m.id);
-  } catch (e) { $("startErr").textContent = e.message; }
-};
-$("again").onclick = () => { clearTimeout(S.timer); S.mid = null; history.replaceState(null, "", "/"); location.reload(); };
-$("cancel").onclick = () => api("/missions/" + S.mid + "/cancel", "POST").catch((e) => showError(e.message));
-$("copyPath").onclick = async () => {
-  const label = $("copyPath").querySelector("span");
-  try { await navigator.clipboard.writeText($("workspacePath").textContent); label.textContent = "Copiado"; }
-  catch { label.textContent = "Selecione e copie"; }
-  setTimeout(() => { label.textContent = "Copiar caminho"; }, 1800);
-};
-function showError(text) { $("error").textContent = text || ""; show($("errorBox"), !!text); }
-
-// ---- questions, plan, approval ----------------------------------------------------------------
-$("sendAnswers").onclick = async () => {
-  const answers = {}; $("clarErr").textContent = "";
-  for (const q of document.querySelectorAll("#questions [data-id]")) {
-    const pick = q.querySelector("input[type=radio]:checked"), other = q.querySelector("input[type=text]");
-    answers[q.dataset.id] = pick && pick.value !== "__other__" ? pick.value : other.value;
+    if (md === "revise") {
+      await api("/missions/" + S.mid + "/revise", "POST", { feedback: text });
+      S.revising = false;
+    } else {
+      const m = await api("/missions", "POST", { mission: text, ...choice() });
+      openMission(m.id);
+    }
+    $("input").value = ""; autosize();
+    poll();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    S.busy = false; refreshComposer();
   }
-  try { await api("/missions/" + S.mid + "/answers", "POST", { answers }); poll(); }
-  catch (e) { $("clarErr").textContent = e.message; }
-};
-$("approve").onclick = async () => {
-  $("planErr").textContent = "";
-  try { await api("/missions/" + S.mid + "/approve", "POST", { call_id: S.pending.id, plan_hash: S.pending.plan_hash }); poll(); }
-  catch (e) { $("planErr").textContent = e.message; }
-};
-$("revise").onclick = async () => {
-  $("planErr").textContent = "";
-  try { await api("/missions/" + S.mid + "/revise", "POST", { feedback: $("feedback").value }); $("feedback").value = ""; poll(); }
-  catch (e) { $("planErr").textContent = e.message; }
+});
+$("stop").onclick = async () => {
+  $("stop").disabled = true;
+  try { await api("/missions/" + S.mid + "/cancel", "POST"); poll(); }
+  catch (e) { toast(e.message); }
+  finally { $("stop").disabled = false; }
 };
 
-function renderQuestions(m) {
-  const key = "q" + m.clarification_rounds; if (key === S.questionKey) return; S.questionKey = key;
-  const box = $("questions"); clear(box);
-  for (const q of m.questions) {
+// One line above the composer for errors from the composer itself.
+let toastTimer = null;
+function toast(text) {
+  const st = $("status");
+  st.hidden = false;
+  $("statusIcon").replaceChildren(icon("circle-alert", "text-destructive"));
+  $("statusDoing").textContent = text; $("statusDetail").textContent = ""; $("statusDetail").dataset.base = ""; S.clock = null;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => renderStatus(), 6000);
+}
+
+// ---- conversation pieces --------------------------------------------------------------------
+function agent(...kids) {
+  return h("div", { class: "msg-agent" }, svgUse("#mark", "mt-0.5 size-7 shrink-0 text-foreground", "My Harness"),
+    h("div", { class: "msg-body" }, ...kids));
+}
+function user(...kids) {
+  return h("div", { class: "flex flex-col items-end gap-1.5" }, h("div", { class: "msg-user" }, ...kids));
+}
+function note(ic, text, cls) {
+  return h("div", { class: "note" + (cls ? " " + cls : "") }, icon(ic, "size-3.5"), h("span", { text }));
+}
+function thoughts(list, open) {
+  if (!list.length) return null;
+  const d = h("details", { class: "group/t" },
+    h("summary", { class: "flex cursor-pointer list-none items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground" },
+      icon("brain", "size-3.5"), h("span", { text: "Raciocínio do modelo" }), icon("chevron-down", "size-3.5 transition-transform group-open/t:rotate-180")),
+    h("div", { class: "mt-2 space-y-2" }, list.map((t) => h("p", { class: "thinking", text: t }))));
+  d.open = !!open;
+  return d;
+}
+function cardHead(ic, title, badge, extra) {
+  return h("div", { class: "chat-card-head" }, icon(ic, "text-muted-foreground"),
+    h("h3", { class: "chat-card-title", text: title }), badge || null,
+    extra ? h("span", { class: "meta ml-auto", text: extra }) : null);
+}
+const badge = (text, solid) => h("span", { class: "badge" + (solid ? " badge-solid" : ""), text });
+
+function missionMeta(m) {
+  return h("div", { class: "flex flex-wrap justify-end gap-x-3 gap-y-0.5 text-[12px] text-muted-foreground" },
+    h("span", { class: "inline-flex items-center gap-1" }, icon("cpu", "size-3"),
+      h("span", { text: modelText(m.backend, m.model) + " · esforço " + EFFORTS[m.effort].toLowerCase() })),
+    h("span", { class: "inline-flex min-w-0 items-center gap-1", title: m.workspace }, icon("folder", "size-3"),
+      h("span", { class: "break-all", text: m.workspace })));
+}
+
+function scopeMessage(summary, assumptions, thought, asking) {
+  return agent(
+    thoughts(thought),
+    h("p", { text: summary || "Entendi a missão." }),
+    assumptions && assumptions.length ? h("div", { class: "space-y-1" },
+      h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Vou assumir:" }),
+      h("ul", { class: "list-disc space-y-0.5 pl-5 text-sm text-muted-foreground" }, assumptions.map((a) => h("li", { text: a })))) : null,
+    h("p", { class: "text-sm text-muted-foreground", text: asking ? "Antes de planejar, preciso de umas respostas." : "Com isso já dá para planejar." }));
+}
+
+function questionCard(questions, live) {
+  const card = h("div", { class: "chat-card" }, cardHead("info", "Perguntas", live ? badge("Esperando você", true) : badge("Respondidas")));
+  const body = h("div", { class: "chat-card-body space-y-5" });
+  if (!live) {
+    body.append(h("ul", { class: "list-disc space-y-1 pl-5 text-sm text-muted-foreground" }, questions.map((q) => h("li", { text: q.text }))));
+    card.append(body);
+    return agent(card);
+  }
+  for (const q of questions) {
     const group = h("fieldset", { class: "space-y-2", "data-id": q.id }, h("legend", { class: "mb-2 text-sm font-medium", text: q.text }));
-    const other = h("input", { class: "field", type: "text", placeholder: q.options.length ? "Se escolheu “Outra resposta”" : "Sua resposta",
-      "aria-label": "Resposta livre: " + q.text });
-    for (const o of q.options) {
-      group.append(h("label", { class: "choice" }, h("input", { type: "radio", name: q.id, value: o }), h("span", { text: o })));
-    }
+    const other = h("input", { class: "field", type: "text", maxlength: "500",
+      placeholder: q.options.length ? "Outra resposta" : "Sua resposta", "aria-label": "Resposta livre: " + q.text });
+    for (const o of q.options) group.append(h("label", { class: "choice" }, h("input", { type: "radio", name: "q-" + q.id, value: o }), h("span", { text: o })));
     if (q.options.length) {
-      const radio = h("input", { type: "radio", name: q.id, value: "__other__" });
-      other.oninput = () => { radio.checked = true; };
-      group.append(h("label", { class: "choice" }, radio, h("span", { text: "Outra resposta" })));
+      const radio = h("input", { type: "radio", name: "q-" + q.id, value: "__other__", class: "sr-only", tabindex: "-1" });
+      other.oninput = () => { radio.checked = !!other.value; };
+      group.append(radio);
     }
-    group.append(other); box.append(group);
+    group.append(other); body.append(group);
   }
+  const err = h("p", { class: "error", role: "alert" });
+  const send = h("button", { class: "btn", type: "button" }, icon("arrow-up"), h("span", { text: "Enviar respostas" }));
+  send.onclick = async () => {
+    const answers = {}; err.textContent = "";
+    for (const q of body.querySelectorAll("fieldset[data-id]")) {
+      const pick = q.querySelector("input[type=radio]:checked"), free = q.querySelector("input[type=text]");
+      const value = pick && pick.value !== "__other__" ? pick.value : free.value.trim();
+      if (!value) { err.textContent = "Responda todas as perguntas."; free.focus(); return; }
+      answers[q.dataset.id] = value;
+    }
+    send.disabled = true;
+    try { await api("/missions/" + S.mid + "/answers", "POST", { answers }); poll(); }
+    catch (e) { err.textContent = e.message; send.disabled = false; }
+  };
+  card.append(body, h("div", { class: "chat-card-foot" }, send, err));
+  return agent(card);
 }
 
-function renderPlan(m) {
-  const p = m.plan, key = "p" + m.plan_hash + m.phase; if (key === S.planKey) return; S.planKey = key;
-  $("goal").textContent = p.goal;
-  $("assumptions").textContent = p.assumptions.length ? "Premissas: " + p.assumptions.join(" · ") : "";
-  const tasks = $("tasks"); clear(tasks);
-  p.tasks.forEach((t) => {
-    const est = p.estimates.per_task.find((x) => x.task_id === t.id);
-    const body = h("div", { class: "min-w-0 flex-1 space-y-1" },
-      h("div", { class: "flex flex-wrap items-baseline gap-x-3" }, h("h3", { class: "text-[15px] font-semibold", text: t.title }),
-        est ? h("span", { class: "text-[13px] text-muted-foreground", text: "≈ " + fmt(est.seconds) + " · " + num(est.tokens) + " tokens" }) : null),
-      h("p", { class: "text-sm", text: t.objective }),
-      h("p", { class: "text-[13px] text-muted-foreground", text: "Por quê: " + t.why }));
-    if (t.subtasks.length) body.append(h("ul", { class: "list-disc space-y-0.5 pl-5 text-sm" }, t.subtasks.map((s) => h("li", { text: s }))));
-    body.append(h("p", { class: "text-[13px] text-muted-foreground", text: "Pronta quando: " + t.done_when.join("; ") }));
-    tasks.append(h("li", { class: "row" }, h("span", { class: "badge badge-primary mt-0.5 size-6 justify-center p-0", text: String(t.id) }), body));
+function answersBubble(pairs) {
+  return user(h("div", { class: "space-y-2" }, pairs.map((p) => h("div", {},
+    h("p", { class: "text-[12px] text-muted-foreground", text: p.question }), h("p", { text: p.answer })))));
+}
+
+function planCard(m, thought) {
+  const p = m.plan, e = p.estimates, l = p.limits, live = m.phase === "awaiting_approval";
+  const state = live ? badge("Esperando sua aprovação", true) : m.approved_hash === m.plan_hash ? badge("Aprovado") : badge("Não aprovado");
+  const card = h("div", { class: "chat-card" },
+    cardHead("list-checks", "Plano", state, plural(e.task_count, "tarefa", "tarefas") + " · ≈ " + fmt(e.seconds) + " · ≈ " + num(e.tokens) + " tokens"));
+  const per = Object.fromEntries(e.per_task.map((x) => [x.task_id, x]));
+  const tasks = h("ol", { class: "space-y-3" }, p.tasks.map((t) => {
+    const est = per[t.id];
+    const more = [];
+    if (t.subtasks.length) more.push(h("ul", { class: "list-disc space-y-0.5 pl-5" }, t.subtasks.map((s) => h("li", { text: s }))));
+    if (t.done_when.length) more.push(h("p", { text: "Pronta quando: " + t.done_when.join("; ") }));
+    if (t.why) more.push(h("p", { text: "Por quê: " + t.why }));
+    const det = more.length ? h("details", { class: "group/d mt-1" },
+      h("summary", { class: "inline-flex cursor-pointer list-none items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground" },
+        h("span", { text: "Detalhes" }), icon("chevron-down", "size-3.5 transition-transform group-open/d:rotate-180")),
+      h("div", { class: "mt-1.5 space-y-1 text-[13px] text-muted-foreground" }, more)) : null;
+    return h("li", { class: "flex gap-3" },
+      h("span", { class: "mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border font-mono text-[11px] text-muted-foreground", text: String(t.id) }),
+      h("div", { class: "min-w-0 flex-1" },
+        h("div", { class: "flex flex-wrap items-baseline justify-between gap-x-3" },
+          h("p", { class: "font-medium", text: t.title }),
+          est ? h("span", { class: "meta tabular-nums", text: "≈ " + fmt(est.seconds) }) : null),
+        h("p", { class: "text-sm text-muted-foreground", text: t.objective }), det));
+  }));
+  const body = h("div", { class: "chat-card-body space-y-5" },
+    h("div", { class: "space-y-1" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Objetivo" }), h("p", { class: "font-medium", text: p.goal })),
+    p.assumptions.length ? h("p", { class: "text-[13px] text-muted-foreground", text: "Premissas: " + p.assumptions.join(" · ") }) : null,
+    tasks,
+    h("div", { class: "space-y-2 rounded-lg bg-muted/60 px-3.5 py-3" },
+      h("p", { class: "text-[13px] font-medium", text: "Como vou saber que terminou" }),
+      h("ul", { class: "space-y-1" }, p.criteria.map((c) => h("li", { class: "flex gap-2 text-sm" }, icon("check", "mt-[3px] size-3.5 text-muted-foreground"),
+        h("span", { class: "min-w-0" }, c.description, c.path ? h("span", { class: "ml-1.5 font-mono text-[12px] break-all text-muted-foreground", text: c.path }) : null))))),
+    h("p", { class: "text-[12px] text-muted-foreground", text: "Limites de segurança: " + fmt(l.seconds) + " · " + num(l.tokens) + " tokens · " +
+      l.tool_calls + " ações. Velocidade " + (e.basis === "measured" ? "medida nesta máquina" : "padrão") + ": " + e.tokens_per_second + " tokens/s." }));
+  card.append(body);
+  if (live) {
+    const err = h("p", { class: "error basis-full", role: "alert" });
+    const approve = h("button", { class: "btn", type: "button" }, icon("check"), h("span", { text: "Aprovar e executar" }));
+    const ask = h("button", { class: "btn btn-outline", type: "button", "aria-expanded": String(S.revising) }, icon("pencil"), h("span", { text: "Pedir ajuste" }));
+    const cancel = h("button", { class: "btn btn-ghost sm:ml-auto", type: "button", text: "Cancelar missão" });
+    approve.onclick = async () => {
+      approve.disabled = true; err.textContent = "";
+      try { await api("/missions/" + S.mid + "/approve", "POST", { call_id: m.pending.id, plan_hash: m.pending.plan_hash }); poll(); }
+      catch (x) { err.textContent = x.message; approve.disabled = false; }
+    };
+    ask.onclick = () => { S.revising = !S.revising; render(); if (S.revising) $("input").focus(); };
+    cancel.onclick = async () => {
+      try { await api("/missions/" + S.mid + "/cancel", "POST"); poll(); } catch (x) { err.textContent = x.message; }
+    };
+    card.append(h("div", { class: "chat-card-foot" }, approve, ask, cancel, err));
+    if (S.revising) card.append(h("p", { class: "border-t px-4 py-2.5 text-[13px] text-muted-foreground", text: "Escreva no campo de mensagem o que mudar no plano e aperte Enter." }));
+  }
+  return agent(thoughts(thought), h("p", { text: live ? "Este é o plano. Nada roda antes do seu OK." : "O plano:" }), card);
+}
+
+function toolRow(d) {
+  const args = Object.entries(d.args || {}).map(([k, v]) => k + "=" + (typeof v === "string" ? v : JSON.stringify(v))).join(" ");
+  return h("div", { class: "tool-row" + (d.ok ? "" : " text-destructive") },
+    icon(d.ok ? "terminal" : "circle-x", "relative top-[2px] size-3.5 shrink-0"),
+    h("span", { class: "min-w-0 break-all" }, h("span", { class: d.ok ? "font-medium text-foreground" : "font-medium", text: d.name }),
+      args ? " " + (args.length > 140 ? args.slice(0, 140) + "…" : args) : "",
+      h("span", { class: "text-muted-foreground", text: " · " + (d.ok ? d.ms + " ms" : "falhou") })));
+}
+function taskGroup(g, running) {
+  const tools = g.entries.filter((x) => x.type === "tool").length;
+  const stopped = g.end && g.end.stopped;
+  const status = !g.end ? (running ? spinner("text-foreground") : icon("circle-pause", "text-muted-foreground"))
+    : stopped ? icon("circle-alert", "text-destructive") : icon("circle-check", "text-foreground");
+  const label = g.kind === "repair" ? "Correção · tentativa " + g.attempt : "Tarefa " + g.task + (g.total ? " de " + g.total : "");
+  const details = h("details", { class: "group" });
+  const summary = h("summary", {}, status,
+    h("span", { class: "min-w-0 flex-1" },
+      h("span", { class: "block text-[12px] text-muted-foreground", text: label }),
+      h("span", { class: "block truncate font-medium", text: g.kind === "repair" ? "Corrigindo " + plural(g.failed, "critério", "critérios") : g.title })),
+    h("span", { class: "meta shrink-0", text: plural(tools, "ação", "ações") }), icon("chevron-down", "chev"));
+  summary.onclick = () => { S.open[g.key] = !details.open; };
+  const body = h("div", { class: "group-body" });
+  for (const x of g.entries) body.append(x.type === "tool" ? toolRow(x.d) : h("p", { class: "thinking", text: x.text }));
+  if (!g.entries.length && !g.end) body.append(h("p", { class: "text-[13px] text-muted-foreground", text: "Pensando no primeiro passo…" }));
+  if (g.end) {
+    body.append(h("div", { class: "border-t pt-2 text-sm" + (stopped ? " text-destructive" : "") },
+      h("span", { class: "font-medium", text: stopped ? "Parou: " : "Resultado: " }), stopped ? String(stopped) : g.end.summary));
+  }
+  details.append(summary, body);
+  details.open = S.open[g.key] ?? !g.end;
+  return details;
+}
+
+function validationCard(v, last) {
+  const passed = v.results.filter((r) => r.passed).length;
+  const card = h("div", { class: "chat-card" },
+    cardHead("shield-check", v.attempt > 1 ? "Validação · tentativa " + v.attempt : "Validação", badge(v.passed ? "Aprovada" : "Reprovada", v.passed),
+      passed + " de " + v.results.length + " critérios"),
+    h("ul", { class: "chat-card-body space-y-2.5" }, v.results.map((r) => h("li", { class: "flex gap-2.5" },
+      icon(r.passed ? "circle-check" : "circle-x", "mt-[3px] " + (r.passed ? "text-foreground" : "text-destructive")),
+      h("div", { class: "min-w-0 text-sm" }, h("p", { class: "font-medium", text: r.description }), h("p", { class: "text-[13px] break-words text-muted-foreground", text: r.detail }))))));
+  const text = v.passed ? "Conferi cada critério de conclusão." : last ? "Conferi os critérios: nem todos foram cumpridos." : "Alguns critérios falharam. Vou corrigir e conferir de novo.";
+  return agent(h("p", { text }), card);
+}
+
+function finalCard(m) {
+  const done = m.phase === "done", failed = m.phase === "failed";
+  const ic = done ? "circle-check" : failed ? "circle-x" : "ban";
+  const title = done ? "Missão concluída" : failed ? "Missão não concluída" : "Missão cancelada";
+  const t = m.totals || {};
+  const card = h("div", { class: "chat-card" }, cardHead(ic, title, null, fmt(t.seconds) + " · " + num(t.tokens) + " tokens"));
+  const body = h("div", { class: "chat-card-body space-y-4" });
+  if (done) body.append(h("p", { class: "text-sm", text: "Tudo o que o plano prometia foi conferido e está na pasta da missão." }));
+  if (m.error) body.append(h("div", { class: "flex gap-2.5 rounded-lg border border-destructive/30 px-3.5 py-2.5 text-sm" },
+    icon("circle-alert", "mt-[3px] text-destructive"), h("p", { class: "min-w-0 break-words", text: m.error })));
+  else if (!done && !failed) body.append(h("p", { class: "text-sm text-muted-foreground", text: "Você parou a missão. O que já tinha sido feito continua na pasta." }));
+
+  const files = h("div", { class: "flex flex-wrap gap-1.5" }, h("span", { class: "text-[13px] text-muted-foreground", text: "Carregando arquivos…" }));
+  loadFiles(m.id, files);
+  const copy = h("button", { class: "btn btn-ghost btn-sm shrink-0", type: "button" }, icon("copy"), h("span", { text: "Copiar" }));
+  copy.onclick = async () => {
+    const label = copy.querySelector("span");
+    try { await navigator.clipboard.writeText(m.workspace); label.textContent = "Copiado"; } catch { label.textContent = "Selecione e copie"; }
+    setTimeout(() => { label.textContent = "Copiar"; }, 1800);
+  };
+  body.append(
+    h("div", { class: "space-y-2" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Arquivos" }), files),
+    h("div", { class: "space-y-1.5" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Pasta da missão" }),
+      h("div", { class: "flex items-start gap-2" }, h("code", { class: "path min-w-0 flex-1", text: m.workspace }), copy)),
+    h("p", { class: "text-[12px] text-muted-foreground", text: "Modelo: " + fmt(t.seconds) + " de trabalho · " + num(t.tokens) + " tokens · " + plural(t.calls || 0, "chamada", "chamadas") }));
+  const again = h("button", { class: "btn btn-outline btn-sm", type: "button" }, icon("message-square-plus"), h("span", { text: "Nova missão" }));
+  again.onclick = () => newMission();
+  card.append(body, h("div", { class: "chat-card-foot" }, again));
+  return agent(card);
+}
+async function loadFiles(mid, box) {
+  try {
+    const list = S.files[mid] || (S.files[mid] = (await api("/missions/" + mid + "/files")).files);
+    box.replaceChildren();
+    if (!list.length) { box.append(h("span", { class: "text-[13px] text-muted-foreground", text: "A pasta está vazia." })); return; }
+    for (const f of list) {
+      const b = h("button", { class: "btn btn-outline btn-sm max-w-full", type: "button", title: "Abrir " + f }, icon("file-text"), h("span", { class: "truncate font-mono text-[12px]", text: f }));
+      b.onclick = () => openFile(mid, f);
+      box.append(b);
+    }
+  } catch (e) { box.replaceChildren(h("span", { class: "text-[13px] text-muted-foreground", text: e.message })); }
+}
+async function openFile(mid, name) {
+  $("fileTitle").textContent = name; $("fileBody").textContent = "Carregando…"; $("fileDialog").showModal();
+  try { $("fileBody").textContent = await api("/missions/" + mid + "/files/" + name.split("/").map(encodeURIComponent).join("/"), "GET", undefined, true); }
+  catch (e) { $("fileBody").textContent = e.message; }
+}
+$("closeFile").onclick = () => $("fileDialog").close();
+$("fileDialog").addEventListener("click", (e) => { if (e.target === $("fileDialog")) $("fileDialog").close(); });
+
+function tail(m, thought) {
+  const a = m.activity;
+  const text = a ? a.doing : m.queued ? "Na fila: outra missão está usando o modelo" : "Retomando…";
+  return agent(
+    thought.length ? thoughts(thought.slice(-1), true) : null,
+    h("div", { class: "flex items-center gap-2.5 text-sm text-muted-foreground" },
+      h("span", { class: "dots inline-flex gap-1", "aria-hidden": "true" }, h("span"), h("span"), h("span")),
+      h("span", { text })));
+}
+
+// ---- the conversation, from the mission and its events -----------------------------------------
+function items(m, events) {
+  const out = [];
+  const add = (key, sig, build) => out.push({ key, sig, build });
+  const running = !!(m.totals && m.totals.running);
+  let pending = [], group = null, sawScope = false, sawPlan = false, legacyDone = false;
+  const lastScope = events.map((e) => e.kind).lastIndexOf("scope");
+  const lastPlan = events.map((e) => e.kind).lastIndexOf("plan");
+  const take = () => { const t = pending; pending = []; return t; };
+  const flush = () => {
+    if (!group) return;
+    const g = group; group = null;
+    add(g.key, [g.entries.length, !!g.end, running, S.open[g.key]].join("|"), () => taskGroup(g, running));
+  };
+  // Missions started before these events existed: show their scope and plan from the record.
+  const legacy = () => {
+    if (legacyDone) return; legacyDone = true;
+    if (!sawScope && m.scope_summary) add("scope-legacy", "1", () => scopeMessage(m.scope_summary, m.assumptions, [], false));
+    if (!sawPlan && m.plan) add("plan-" + m.plan_hash, [m.phase, m.approved_hash, S.revising].join("|"), () => planCard(m, []));
+  };
+
+  add("user", m.id, () => h("div", { class: "flex flex-col items-end gap-1.5" },
+    h("div", { class: "msg-user", text: m.text }), missionMeta(m)));
+
+  events.forEach((e, i) => {
+    const d = e.data || {};
+    switch (e.kind) {
+      case "scope": {
+        sawScope = true;
+        const asking = (d.questions || []).length > 0, t = take();
+        add("scope-" + e.n, "1", () => scopeMessage(d.summary, d.assumptions, t, asking));
+        if (asking) {
+          const live = i === lastScope && m.phase === "clarifying";
+          add("q-" + e.n, live ? "live" : "done", () => questionCard(d.questions, live));
+        }
+        break;
+      }
+      case "answers": add("a-" + e.n, "1", () => answersBubble(d.pairs || [])); break;
+      case "revision": add("rev-" + e.n, "1", () => user(h("p", { text: d.feedback }))); break;
+      case "retry":
+        add("r-" + e.n, "1", () => note("rotate-ccw", "O modelo respondeu o " + d.what + " fora do formato. Mandei os erros de volta e pedi de novo."));
+        break;
+      case "plan": {
+        sawPlan = true;
+        const t = take();
+        if (i === lastPlan && m.plan && d.hash === m.plan_hash) {
+          add("plan-" + d.hash, [m.phase, m.approved_hash, S.revising].join("|"), () => planCard(m, t));
+        } else {
+          add("plan-old-" + e.n, "1", () => note("list-checks", "Plano anterior (" + plural(d.tasks || 0, "tarefa", "tarefas") + "), substituído pelo ajuste."));
+        }
+        break;
+      }
+      case "approved": legacy(); add("ok-" + e.n, "1", () => note("check", "Você aprovou o plano. Começando a execução.")); break;
+      case "task_start":
+        legacy(); flush();
+        group = { key: "t-" + e.n, kind: "task", task: d.task, title: d.title, total: m.plan ? m.plan.tasks.length : 0, entries: [], end: null };
+        break;
+      case "repair_start":
+        legacy(); flush();
+        group = { key: "fix-" + e.n, kind: "repair", attempt: d.attempt, failed: d.failed, entries: [], end: null };
+        break;
+      case "tool":
+        if (!group) group = { key: "t-" + e.n, kind: "task", task: "", title: "Ações", entries: [], end: null };
+        group.entries.push({ type: "tool", d });
+        break;
+      case "thinking":
+        if (group) group.entries.push({ type: "thinking", text: d.text }); else pending.push(d.text);
+        break;
+      case "task_end":
+        if (group) { group.end = d; flush(); }
+        break;
+      case "validation": {
+        legacy(); flush();
+        const last = TERMINAL.includes(m.phase) && i === events.map((x) => x.kind).lastIndexOf("validation");
+        add("v-" + e.n, String(last), () => validationCard(d, last));
+        break;
+      }
+      case "recovered": add("rec-" + e.n, "1", () => note("rotate-ccw", "O harness reiniciou no meio do trabalho; a missão foi retomada.")); break;
+      default: break; // phase changes, errors (in the final card), ignored redeliveries
+    }
   });
-  const crit = $("criteria"); clear(crit);
-  p.criteria.forEach((c) => crit.append(h("li", { class: "row items-baseline py-2" },
-    h("span", { class: "badge", text: c.kind }),
-    h("span", { class: "min-w-0 flex-1 text-sm", text: c.description + (c.path ? " — " + c.path : "") }))));
-  const e = p.estimates, l = p.limits, dl = $("estimates"); clear(dl);
-  const rows = [["Tarefas", e.task_count], ["Tempo estimado", fmt(e.seconds)], ["Tokens esperados", num(e.tokens)],
-    ["Velocidade usada", e.tokens_per_second + " tokens/s (" + (e.basis === "measured" ? "medida nesta máquina" : "valor padrão") + ")"],
-    ["Limites de segurança", fmt(l.seconds) + " · " + num(l.tokens) + " tokens · " + l.tool_calls + " chamadas"]];
-  for (const [k, v] of rows) dl.append(h("dt", { class: "text-muted-foreground", text: k }), h("dd", { class: "font-medium", text: String(v) }));
+  legacy();
+  const working = !!(group && !group.end && running);
+  flush();
+  if (m.phase === "clarifying" && lastScope < 0 && m.questions.length) add("q-legacy", "live", () => questionCard(m.questions, true));
+  if (TERMINAL.includes(m.phase)) {
+    add("final", [m.phase, m.error, m.totals.tokens].join("|"), () => finalCard(m));
+  } else if (WORKING.includes(m.phase) && !working) {
+    const t = pending.slice();
+    add("tail", [m.activity ? m.activity.doing : "", m.queued, t.length].join("|"), () => tail(m, t));
+  }
+  return out;
 }
 
-// ---- execution --------------------------------------------------------------------------------
-function renderMeters(m) {
-  const box = $("meters"), u = m.meter || {}, p = m.plan; if (!p) return; clear(box);
-  const items = [
-    ["Tempo", "clock", fmt(u.seconds || 0), "estimado " + fmt(p.estimates.seconds), u.seconds || 0, p.limits.seconds],
-    ["Tokens", "gauge", num(u.tokens || 0), "estimados " + num(p.estimates.tokens), u.tokens || 0, p.limits.tokens],
-    ["Chamadas de ferramenta", "terminal", String(u.tool_calls || 0), "limite " + p.limits.tool_calls, u.tool_calls || 0, p.limits.tool_calls],
-  ];
-  for (const [name, ic, value, sub, cur, max] of items) {
-    const bar = h("div"); bar.style.width = Math.min(100, (100 * cur) / Math.max(1, max)) + "%";
-    box.append(h("div", { class: "space-y-1.5" },
-      h("div", { class: "flex items-center gap-1.5 text-[13px] text-muted-foreground" }, icon(ic), h("span", { text: name })),
-      h("div", { class: "text-xl font-semibold tracking-tight tabular-nums", text: value }),
-      h("div", { class: "progress" + (cur / Math.max(1, max) >= 0.8 ? " is-warn" : ""), role: "progressbar", "aria-label": name,
-        "aria-valuemin": "0", "aria-valuemax": String(max), "aria-valuenow": String(Math.round(cur)) }, bar),
-      h("div", { class: "text-[13px] text-muted-foreground", text: sub })));
-  }
-}
-function logRow(e) {
-  const d = e.data;
-  const row = (ic, text, tone) => h("div", { class: "flex gap-2 py-0.5 " + (tone || "") }, icon(ic, "mt-[3px] size-3.5"), h("span", { class: "min-w-0 break-words", text }));
-  if (e.kind === "phase") return row("circle-dashed", LABEL[d.phase] || d.phase, "text-muted-foreground");
-  if (e.kind === "task_start") return row("play", "Tarefa " + d.task + ": " + d.title, "font-semibold");
-  if (e.kind === "tool") return row(d.ok ? "terminal" : "circle-x", d.name + " " + JSON.stringify(d.args) + " (" + d.ms + " ms)", d.ok ? "text-muted-foreground" : "text-destructive");
-  if (e.kind === "task_end") return row("check", (d.task ? "Tarefa " + d.task : "Correção") + ": " + d.summary + (d.stopped ? " [parou: " + d.stopped + "]" : ""));
-  if (e.kind === "validation") return row(d.passed ? "circle-check" : "circle-x", "Validação (tentativa " + d.attempt + "): " + (d.passed ? "aprovada" : "reprovada"), d.passed ? "text-success" : "text-destructive");
-  if (e.kind === "error") return row("circle-alert", d.message, "text-destructive");
-  return row("circle-dashed", e.kind, "text-muted-foreground");
-}
-function renderValidation(m) {
-  const box = $("validation"); clear(box);
-  m.validations.forEach((v) => {
-    box.append(h("div", { class: "space-y-1" },
-      h("div", { class: "flex items-center gap-2 text-sm font-semibold " + (v.passed ? "text-success" : "text-destructive") },
-        icon(v.passed ? "circle-check" : "circle-x"), "Tentativa " + v.attempt + ": " + (v.passed ? "aprovada" : "reprovada")),
-      h("ul", {}, v.results.map((r) => h("li", { class: "row items-baseline py-2" },
-        icon(r.passed ? "check" : "x", "mt-1 " + (r.passed ? "text-success" : "text-destructive")),
-        h("span", { class: "min-w-0 flex-1 text-sm" }, h("span", { class: "font-medium", text: r.description }), h("span", { class: "text-muted-foreground", text: " — " + r.detail })))))));
-  });
-}
-async function renderFiles() {
-  const box = $("files"); clear(box); const r = await api("/missions/" + S.mid + "/files");
-  if (!r.files.length) { box.append(h("span", { class: "text-sm text-muted-foreground", text: "A pasta está vazia." })); return; }
-  for (const f of r.files) {
-    const b = h("button", { class: "btn btn-outline btn-sm", type: "button" }, icon("file-text"), h("span", { text: f }));
-    b.onclick = async () => { const v = $("fileView"); show(v, true); v.textContent = await api("/missions/" + S.mid + "/files/" + f); };
-    box.append(b);
+function reconcile(host, list) {
+  const keep = new Set(list.map((x) => x.key));
+  for (const node of [...host.children]) if (!keep.has(node.dataset.key)) { S.nodes.delete(node.dataset.key); node.remove(); }
+  let prev = null;
+  for (const it of list) {
+    const sig = String(it.sig);
+    let node = S.nodes.get(it.key);
+    if (!node || node.dataset.sig !== sig) {
+      const fresh = it.build();
+      fresh.dataset.key = it.key; fresh.dataset.sig = sig;
+      if (node && node.parentNode === host) node.replaceWith(fresh);
+      node = fresh; S.nodes.set(it.key, node);
+    }
+    const want = prev ? prev.nextSibling : host.firstChild;
+    if (want !== node) host.insertBefore(node, want);
+    prev = node;
   }
 }
 
-// ---- polling ----------------------------------------------------------------------------------
+function render() {
+  const m = S.mission, thread = $("thread"), scroller = $("scroller");
+  $("welcome").hidden = !!m; thread.hidden = !m;
+  $("title").textContent = m ? m.text.split("\n")[0] : "Nova missão";
+  document.title = m ? m.text.split("\n")[0].slice(0, 60) + " · My Harness" : "My Harness";
+  const pb = $("phaseBadge"); pb.hidden = !m;
+  if (m) { pb.textContent = PHASE[m.phase] || m.phase; pb.className = "badge max-sm:hidden" + (["clarifying", "awaiting_approval"].includes(m.phase) ? " badge-solid" : ""); }
+  if (m) {
+    const stick = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
+    reconcile(thread, items(m, S.events));
+    if (stick) scroller.scrollTop = scroller.scrollHeight;
+  } else {
+    thread.replaceChildren(); S.nodes.clear();
+  }
+  renderStatus(); refreshComposer(); markList();
+}
+
+// ---- status line: running or stopped, what now, live time and tokens --------------------------
+function renderStatus() {
+  const m = S.mission, st = $("status");
+  st.hidden = !m; if (!m) return;
+  const a = m.activity, sIcon = $("statusIcon");
+  let ic, doing, detail = "";
+  if (a) {
+    ic = spinner("size-4"); doing = a.doing; detail = a.detail || "";
+  } else if (m.phase === "clarifying") { ic = icon("circle-pause", "size-4"); doing = "Parado: esperando suas respostas"; }
+  else if (m.phase === "awaiting_approval") { ic = icon("circle-pause", "size-4"); doing = "Parado: esperando sua aprovação do plano"; }
+  else if (m.phase === "done") { ic = icon("circle-check", "size-4"); doing = "Concluída"; }
+  else if (m.phase === "failed") { ic = icon("circle-x", "size-4 text-destructive"); doing = "Parou sem concluir"; }
+  else if (m.phase === "cancelled") { ic = icon("ban", "size-4"); doing = "Cancelada"; }
+  else { ic = icon("hourglass", "size-4"); doing = m.queued ? "Na fila: outra missão está usando o modelo" : "Retomando…"; }
+  sIcon.replaceChildren(ic);
+  $("statusDoing").textContent = doing;
+  $("statusDetail").dataset.base = detail;
+  S.clock = { at: performance.now(), totals: m.totals || {}, model: a ? a.model_seconds : null };
+  tick();
+}
+function tick() {
+  const c = S.clock; if (!c || $("status").hidden) return;
+  const live = c.totals.running ? (performance.now() - c.at) / 1000 : 0;
+  $("countTime").textContent = fmt((c.totals.seconds || 0) + live);
+  $("countTokens").textContent = num(c.totals.tokens) + " tokens";
+  $("countCalls").textContent = plural(c.totals.calls || 0, "chamada", "chamadas");
+  const parts = [];
+  if (c.model !== null && c.model !== undefined) parts.push("modelo respondendo há " + fmt(c.model + live));
+  if ($("statusDetail").dataset.base) parts.push($("statusDetail").dataset.base);
+  $("statusDetail").textContent = parts.length ? " · " + parts.join(" · ") : "";
+  $("status").title = $("statusDoing").textContent + $("statusDetail").textContent;
+}
+setInterval(tick, 1000);
+
+// ---- missions: open, list, poll ------------------------------------------------------------
+function openMission(id) {
+  clearTimeout(S.timer);
+  S.mid = id; S.mission = null; S.events = []; S.after = 0; S.nodes.clear(); S.open = {}; S.revising = false;
+  $("thread").replaceChildren();
+  history.replaceState(null, "", "?mission=" + encodeURIComponent(id));
+  closeSide();
+  poll();
+}
+function newMission() {
+  clearTimeout(S.timer);
+  S.mid = null; S.mission = null; S.events = []; S.after = 0; S.revising = false;
+  history.replaceState(null, "", "/");
+  closeSide(); render(); $("input").focus();
+}
+$("newMission").onclick = newMission;
+
 async function poll() {
-  clearTimeout(S.timer); if (!S.mid) return;
-  let m;
-  try { m = await api("/missions/" + S.mid); } catch (e) { $("startErr").textContent = e.message; return; }
-  const ev = await api("/missions/" + S.mid + "/events?after=" + S.after); S.after = ev.next;
-  const log = $("log"), stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 24;
-  for (const e of ev.events) log.append(logRow(e));
-  if (stick) log.scrollTop = log.scrollHeight;
-
-  show($("start"), false); show($("recent"), false); show($("status"), true);
-  const done = DONE.includes(m.phase);
-  const badge = $("phase"); badge.textContent = LABEL[m.phase]; badge.className = "badge " + (TONE[m.phase] || "");
-  $("queued").textContent = m.queued ? "Na fila: outra missão está em execução." : "";
-  $("missionText").textContent = m.text; $("workspacePath").textContent = m.workspace; $("resultPath").textContent = m.workspace;
-  showError(m.error);
-  show($("cancel"), !done); show($("again"), done);
-  renderRail(m);
-
-  show($("clarify"), m.phase === "clarifying"); if (m.phase === "clarifying") renderQuestions(m);
-  const showPlan = !!m.plan && m.phase !== "planning"; show($("planBox"), showPlan);
-  if (showPlan) {
-    renderPlan(m); S.pending = m.pending;
-    show($("approveBar"), m.phase === "awaiting_approval");
-    $("planStatus").textContent = m.phase === "awaiting_approval" ? "Aguardando você" : m.approved_hash ? "Aprovado por você" : "";
+  clearTimeout(S.timer);
+  const mid = S.mid; if (!mid) return;
+  try {
+    const m = await api("/missions/" + encodeURIComponent(mid));
+    const ev = await api("/missions/" + encodeURIComponent(mid) + "/events?after=" + S.after);
+    if (mid !== S.mid) return; // another mission was opened meanwhile
+    S.events.push(...ev.events); S.after = ev.next;
+    const changed = !S.mission || S.mission.phase !== m.phase;
+    S.mission = m;
+    if (m.phase === "awaiting_approval" || m.phase === "clarifying") { /* keep S.revising */ } else S.revising = false;
+    render();
+    if (changed) loadList();
+  } catch (e) {
+    if (!S.mission) { toast(e.message); return; }
   }
-  const ran = ["executing", "validating"].includes(m.phase) || (done && m.validations.length);
-  show($("run"), !!(ran || (m.meter && m.meter.rounds))); if (m.plan) renderMeters(m);
-  show($("result"), m.validations.length > 0);
-  if (m.validations.length) {
-    renderValidation(m);
-    const last = m.validations[m.validations.length - 1];
-    $("resultStatus").textContent = done ? (last.passed ? "Resultado aprovado" : "Resultado reprovado") : "Em andamento";
-    if (done) renderFiles();
-  }
-  if (!done) S.timer = setTimeout(poll, 1000);
+  const m = S.mission;
+  if (m && !TERMINAL.includes(m.phase)) S.timer = setTimeout(poll, m.activity || WORKING.includes(m.phase) ? 1000 : 3000);
 }
 
-// ---- notifications ----------------------------------------------------------------------------
-let lastNote = 0, desktopOk = false;
+const LIST_ICON = { done: "circle-check", failed: "circle-x", cancelled: "ban", clarifying: "circle-pause", awaiting_approval: "circle-pause" };
+async function loadList() {
+  try {
+    const list = (await api("/missions")).slice(0, 30), box = $("missionList");
+    box.replaceChildren();
+    if (!list.length) box.append(h("p", { class: "px-2.5 py-2 text-[13px] text-muted-foreground", text: "Nenhuma missão ainda." }));
+    for (const m of list) {
+      const ic = LIST_ICON[m.phase];
+      const b = h("button", { class: "side-item", type: "button", "data-id": m.id, title: (PHASE[m.phase] || m.phase) + ": " + m.text },
+        ic ? icon(ic, "size-3.5 text-muted-foreground" + (m.phase === "failed" ? " text-destructive" : "")) : spinner("size-3.5 text-muted-foreground"),
+        h("span", { class: "min-w-0 flex-1 truncate", text: m.text }));
+      b.onclick = () => openMission(m.id);
+      box.append(b);
+    }
+    markList();
+  } catch { /* the list is a convenience */ }
+}
+function markList() {
+  for (const b of $("missionList").querySelectorAll("[data-id]")) {
+    if (b.dataset.id === S.mid) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+}
+
+// ---- sidebar drawer (small screens) ---------------------------------------------------------
+function openSide() { $("sidebar").dataset.open = "true"; $("scrim").hidden = false; $("openSide").setAttribute("aria-expanded", "true"); }
+function closeSide() { $("sidebar").dataset.open = "false"; $("scrim").hidden = true; $("openSide").setAttribute("aria-expanded", "false"); }
+$("openSide").onclick = openSide; $("closeSide").onclick = closeSide; $("scrim").onclick = closeSide;
+
+// ---- notifications --------------------------------------------------------------------------
+let desktopOk = false;
 function togglePanel(open) {
   const panel = $("notifPanel"), on = open === undefined ? panel.hidden : open;
-  panel.hidden = !on; show(panel, on); $("bell").setAttribute("aria-expanded", String(on));
+  panel.hidden = !on; $("bell").setAttribute("aria-expanded", String(on));
 }
 $("bell").onclick = (e) => { e.stopPropagation(); togglePanel(); };
-document.addEventListener("click", (e) => { if (!$("notifPanel").contains(e.target)) togglePanel(false); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") togglePanel(false); });
+$("notifPanel").addEventListener("click", (e) => e.stopPropagation());
+document.addEventListener("click", () => { togglePanel(false); togglePop("modelPop", false); togglePop("folderPop", false); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { togglePanel(false); togglePop("modelPop", false); togglePop("folderPop", false); closeSide(); }
+});
 async function pollNotes() {
   try {
     const r = await api("/notifications?unseen=true&after=0");
-    const box = $("notes"); clear(box);
-    $("badge").textContent = r.messages.length; show($("badge"), r.messages.length > 0);
+    const box = $("notes"); box.replaceChildren();
+    $("badge").textContent = r.messages.length; $("badge").hidden = !r.messages.length;
     if (!r.messages.length) box.append(h("p", { class: "py-4 text-sm text-muted-foreground", text: "Nada novo." }));
-    for (const m of r.messages) {
-      const open = h("button", { class: "btn btn-outline btn-sm", type: "button", text: "Abrir missão" });
-      open.onclick = async () => { await api("/notifications/" + m.id + "/seen", "POST"); togglePanel(false); openMission(m.mission_id); pollNotes(); };
+    for (const n of r.messages) {
+      const open = h("button", { class: "btn btn-outline btn-sm", type: "button", text: "Abrir" });
+      open.onclick = async () => { await api("/notifications/" + n.id + "/seen", "POST"); togglePanel(false); openMission(n.mission_id); pollNotes(); };
       const dismiss = h("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Dispensar" });
-      dismiss.onclick = async () => { await api("/notifications/" + m.id + "/seen", "POST"); pollNotes(); };
+      dismiss.onclick = async () => { await api("/notifications/" + n.id + "/seen", "POST"); pollNotes(); };
       box.append(h("div", { class: "row" }, h("div", { class: "min-w-0 flex-1 space-y-1" },
-        h("p", { class: "text-sm font-semibold", text: m.title }),
-        h("p", { class: "text-[13px] whitespace-pre-line text-muted-foreground", text: m.body.replace(/\?mission=\w+/, "").trim() }),
+        h("p", { class: "text-sm font-semibold", text: n.title }),
+        h("p", { class: "text-[13px] whitespace-pre-line text-muted-foreground", text: n.body.replace(/\S*\?mission=\w+/, "").trim() }),
         h("div", { class: "flex gap-2 pt-1" }, open, dismiss))));
-      if (m.id > lastNote) { lastNote = m.id; if (desktopOk && document.hidden) new Notification(m.title, { body: m.body.split("\n")[0] }); }
+      if (n.id > S.seen) { S.seen = n.id; if (desktopOk && document.hidden) new Notification(n.title, { body: n.body.split("\n")[0] }); }
     }
-  } catch (e) { /* the server is restarting: try again */ }
+  } catch { /* the server is restarting: try again */ }
   setTimeout(pollNotes, 4000);
+  if (!S.mid || (S.mission && TERMINAL.includes(S.mission.phase))) loadList();
 }
 $("desktop").onclick = async () => {
   if (!("Notification" in window)) { $("desktopNote").textContent = "Este navegador não suporta."; return; }
   desktopOk = (await Notification.requestPermission()) === "granted";
-  $("desktopNote").textContent = desktopOk ? "Ativado" : "Permissão negada";
+  $("desktopNote").textContent = desktopOk ? "Ativados" : "Permissão negada";
 };
 
-// ---- instructions and schedules (settings sheet) ------------------------------------------------
-function updateSchedWith() {
-  const model = $("model").value.trim();
-  $("schedWith").textContent = "Usa o que está na tela de nova missão: " + BACKENDS[chosen("backend")] +
-    (model ? " · " + model : "") + " · esforço " + EFFORTS[chosen("effort")].toLowerCase() + ".";
-}
-$("model").oninput = updateSchedWith;
+// ---- settings: instructions, recurring missions, diagnostics ---------------------------------
+const TABS = { tabInstr: "paneInstr", tabSched: "paneSched", tabDiag: "paneDiag" };
 function selectTab(which) {
-  const instr = which === "instr";
-  $("tabInstr").setAttribute("aria-selected", String(instr)); $("tabSched").setAttribute("aria-selected", String(!instr));
-  show($("paneInstr"), instr); show($("paneSched"), !instr);
+  for (const [tab, pane] of Object.entries(TABS)) {
+    $(tab).setAttribute("aria-selected", String(tab === which)); $(pane).hidden = tab !== which;
+  }
 }
-$("tabInstr").onclick = () => selectTab("instr"); $("tabSched").onclick = () => selectTab("sched");
-$("openSettings").onclick = () => { updateSchedWith(); loadSettings(); $("settings").showModal(); };
+for (const tab of Object.keys(TABS)) $(tab).onclick = () => selectTab(tab);
+$("openSettings").onclick = () => { closeSide(); loadSettings(); $("settings").showModal(); };
 $("closeSettings").onclick = () => $("settings").close();
 $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) $("settings").close(); });
+
 async function loadSettings() {
-  const m = await api("/memory"); $("instructions").value = m.instructions;
-  const list = await api("/schedules"), box = $("schedules"); clear(box);
-  if (!list.length) box.append(h("p", { class: "text-sm text-muted-foreground", text: "Nenhuma missão recorrente." }));
-  for (const s of list) {
-    const cancel = h("button", { class: "btn btn-destructive btn-sm", type: "button" }, icon("trash-2"), h("span", { text: "Cancelar" }));
-    cancel.onclick = async () => { await api("/schedules/" + s.id, "DELETE"); loadSettings(); };
-    box.append(h("div", { class: "row" }, h("div", { class: "min-w-0 flex-1" },
-      h("p", { class: "text-sm font-medium", text: s.mission.slice(0, 90) }),
-      h("p", { class: "text-[13px] text-muted-foreground", text: "a cada " + Math.round(s.every_seconds / 60) + " min · próxima: " + new Date(s.next_due * 1000).toLocaleString("pt-BR") })), cancel));
-  }
+  const c = choice();
+  $("schedWith").textContent = "Roda com o modelo escolhido no campo de mensagem: " + modelText(c.backend, c.model) +
+    " · esforço " + EFFORTS[c.effort].toLowerCase() + ". Mínimo de " + S.cfg.min_schedule_minutes + " min entre rodadas.";
+  renderDiag();
+  try {
+    const mem = await api("/memory"); $("instructions").value = mem.instructions;
+    const list = await api("/schedules"), box = $("schedules"); box.replaceChildren();
+    if (!list.length) box.append(h("p", { class: "py-2 text-sm text-muted-foreground", text: "Nenhuma missão recorrente." }));
+    for (const s of list) {
+      const cancel = h("button", { class: "btn btn-destructive btn-sm", type: "button" }, icon("trash-2"), h("span", { text: "Cancelar" }));
+      cancel.onclick = async () => { await api("/schedules/" + s.id, "DELETE"); loadSettings(); };
+      box.append(h("div", { class: "row items-center" }, h("div", { class: "min-w-0 flex-1" },
+        h("p", { class: "truncate text-sm font-medium", text: s.mission }),
+        h("p", { class: "text-[13px] text-muted-foreground", text: "a cada " + Math.round(s.every_seconds / 60) + " min · próxima: " + new Date(s.next_due * 1000).toLocaleString("pt-BR") })), cancel));
+    }
+  } catch (e) { $("schedErr").textContent = e.message; }
+}
+function renderDiag() {
+  const c = S.cfg, box = $("diag"); box.replaceChildren();
+  const rows = [
+    ["Servidor padrão", BACKENDS[c.backend]], ["Modelo Ollama padrão", c.ollama_model], ["Modelo LM Studio padrão", c.lmstudio_model],
+    ["Esforço padrão", EFFORTS[c.effort]], ["Estado salvo em", c.state === "postgres" ? "PostgreSQL" : "SQLite"],
+    ["Worker", c.worker ? "ativo neste processo" : "em outro processo"],
+    ["Comandos permitidos", c.commands.length ? c.commands.join(", ") : "nenhum"],
+    ["Ferramenta de issues", c.issues ? "ligada" : "desligada"],
+    ["Avisos para", c.notify.join(", ") || "nada"],
+    ["Pasta das missões", S.base.base], ["Pasta padrão", S.base.default],
+  ];
+  for (const [k, v] of rows) box.append(h("dt", { class: "text-muted-foreground", text: k }), h("dd", { class: "font-mono text-[12.5px] break-all", text: String(v || "—") }));
 }
 $("saveInstr").onclick = async () => {
   try { await api("/memory/instructions", "PUT", { text: $("instructions").value }); $("instrNote").textContent = "Salvo."; }
@@ -413,10 +823,23 @@ $("saveInstr").onclick = async () => {
 $("addSched").onclick = async () => {
   $("schedErr").textContent = "";
   try {
-    await api("/schedules", "POST", { mission: $("schedMission").value, every_minutes: parseInt($("schedEvery").value, 10),
-      backend: chosen("backend"), model: $("model").value, effort: chosen("effort") });
+    await api("/schedules", "POST", { mission: $("schedMission").value, every_minutes: parseInt($("schedEvery").value, 10) || 0, ...choice() });
     $("schedMission").value = ""; loadSettings();
   } catch (e) { $("schedErr").textContent = e.message; }
 };
 
-init().then(() => { pollNotes(); }).catch((e) => { $("startErr").textContent = e.message; });
+// ---- start ------------------------------------------------------------------------------------
+$("theme").onclick = () => window.harnessTheme.toggle();
+async function init() {
+  const cfg = S.cfg = await api("/config");
+  radios($("backend"), "backend", BACKENDS, cfg.backend, pickBackend);
+  radios($("effort"), "effort", EFFORTS, cfg.effort, () => refreshComposer());
+  $("model").value = cfg.backend === "ollama" ? cfg.ollama_model : cfg.backend === "lmstudio" ? cfg.lmstudio_model : "";
+  $("model").disabled = cfg.backend === "offline";
+  setBase(cfg.workspace);
+  loadModels();
+  const open = new URLSearchParams(location.search).get("mission");
+  if (open) openMission(open); else render();
+  loadList();
+}
+init().then(pollNotes).catch((e) => toast(e.message));

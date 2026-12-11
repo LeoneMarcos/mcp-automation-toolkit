@@ -2,260 +2,256 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="harness-token" content="__HARNESS_TOKEN__">
-<title>Mini harness</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3Cmask id='m'%3E%3Crect width='32' height='32' fill='%23fff'/%3E%3Ccircle cx='16' cy='16' r='8.5' fill='none' stroke='%23000' stroke-width='2.4'/%3E%3Ccircle cx='16' cy='16' r='3.2'/%3E%3C/mask%3E%3C/defs%3E%3Crect x='2' y='2' width='28' height='28' rx='8' fill='%230e7490' mask='url(%23m)'/%3E%3C/svg%3E">
+<meta name="color-scheme" content="light dark">
+<title>My Harness</title>
+<link rel="icon" type="image/svg+xml" href="/static/logo.svg">
 <link rel="preload" href="/static/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/theme.js"></script>
 <script src="/static/app.js" defer></script>
 </head>
-<body class="min-h-dvh">
+<body class="h-dvh overflow-hidden">
 
-<header class="sticky top-0 z-10 border-b bg-background/90 backdrop-blur">
-  <div class="relative mx-auto flex max-w-5xl items-center gap-3 px-4 py-2.5">
-    <svg viewBox="0 0 32 32" class="size-8 shrink-0 text-primary" role="img" aria-label="Mini harness">
-      <defs><mask id="logo-cut"><rect width="32" height="32" fill="#fff"/>
-        <circle cx="16" cy="16" r="8.5" fill="none" stroke="#000" stroke-width="2.4"/><circle cx="16" cy="16" r="3.2"/></mask></defs>
-      <rect x="2" y="2" width="28" height="28" rx="8" fill="currentColor" mask="url(#logo-cut)"/>
-    </svg>
-    <div class="min-w-0">
-      <h1 class="text-[17px] leading-tight font-semibold tracking-tight">Mini harness</h1>
-      <p class="hidden truncate text-[13px] text-muted-foreground sm:block">Agente local: você decide o plano, ele trabalha numa pasta isolada.</p>
+<!-- The My Harness mark, drawn once and reused with <use href="#mark">. It takes currentColor. -->
+<svg class="absolute size-0 overflow-hidden" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <mask id="mark-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <rect width="32" height="32" fill="#fff"/>
+      <rect x="9" y="8" width="3.6" height="16" rx="1.8" fill="#000"/>
+      <rect x="19.4" y="8" width="3.6" height="16" rx="1.8" fill="#000"/>
+      <rect x="12" y="14.4" width="8" height="3.2" fill="#000"/>
+      <circle cx="16" cy="16" r="3.4" fill="#000"/>
+    </mask>
+    <symbol id="mark" viewBox="0 0 32 32">
+      <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="currentColor" mask="url(#mark-cut)"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="flex h-dvh">
+
+  <!-- Sidebar: missions. A drawer below lg. -->
+  <aside id="sidebar" class="flex w-72 shrink-0 flex-col border-r bg-sidebar max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:-translate-x-full max-lg:shadow-xl max-lg:transition-transform max-lg:data-[open=true]:translate-x-0 motion-reduce:transition-none" aria-label="Missões" data-open="false">
+    <div class="flex h-14 items-center gap-2.5 px-4">
+      <svg class="size-7 text-foreground" viewBox="0 0 32 32" role="img" aria-label="My Harness"><use href="#mark"/></svg>
+      <span class="text-[15px] font-semibold tracking-tight">My Harness</span>
+      <button id="closeSide" class="btn btn-ghost btn-icon ml-auto lg:hidden" type="button" aria-label="Fechar menu">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
+      </button>
     </div>
-    <div class="ml-auto flex items-center gap-1">
-      <span id="engine" class="badge mr-1 max-md:hidden"></span>
-      <button id="bell" class="btn btn-ghost btn-icon relative" type="button" aria-label="Avisos" aria-expanded="false" aria-controls="notifPanel" title="Avisos">
-        <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#bell"/></svg>
-        <span id="badge" class="absolute top-1 right-1 hidden min-w-4 rounded-full bg-destructive px-1 text-center text-[10px] leading-4 font-semibold text-primary-foreground">0</span>
-      </button>
-      <button id="openSettings" class="btn btn-ghost btn-icon" type="button" aria-label="Instruções e agendamentos" title="Instruções e agendamentos">
-        <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg>
-      </button>
-      <button id="theme" class="btn btn-ghost btn-icon" type="button" aria-label="Alternar tema claro e escuro" title="Alternar tema">
-        <svg class="icon size-[18px] dark:hidden" aria-hidden="true"><use href="/static/icons.svg#moon"/></svg>
-        <svg class="icon hidden size-[18px] dark:block" aria-hidden="true"><use href="/static/icons.svg#sun"/></svg>
+    <div class="px-3 pb-2">
+      <button id="newMission" class="btn btn-outline w-full justify-start" type="button">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#message-square-plus"/></svg>
+        <span>Nova missão</span>
       </button>
     </div>
+    <nav class="min-h-0 flex-1 overflow-y-auto px-3 pb-3" aria-label="Missões recentes">
+      <p class="px-2.5 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">Recentes</p>
+      <div id="missionList" class="space-y-0.5"></div>
+    </nav>
+    <div class="border-t p-3">
+      <button id="openSettings" class="side-item" type="button">
+        <svg class="icon text-muted-foreground" aria-hidden="true"><use href="/static/icons.svg#sliders-horizontal"/></svg>
+        <span>Instruções e agendamentos</span>
+      </button>
+    </div>
+  </aside>
+  <div id="scrim" class="fixed inset-0 z-30 bg-black/40 lg:hidden" hidden></div>
 
-    <section id="notifPanel" class="card absolute top-full right-4 mt-2 hidden w-[min(26rem,calc(100vw-2rem))] shadow-lg" aria-label="Avisos" hidden>
-      <div class="card-header"><h2 class="card-title">Avisos</h2>
-        <span class="text-[13px] text-muted-foreground">Só decisões (plano, perguntas) e resultado final.</span></div>
-      <div id="notes" class="max-h-[60vh] overflow-auto px-5"></div>
-      <div class="flex flex-wrap items-center gap-3 border-t px-5 py-3">
-        <button id="desktop" class="btn btn-outline btn-sm" type="button">Ativar avisos do navegador</button>
-        <span id="desktopNote" class="text-[13px] text-muted-foreground"></span>
+  <div class="flex min-w-0 flex-1 flex-col">
+    <header class="relative flex h-14 shrink-0 items-center gap-1.5 border-b px-3">
+      <button id="openSide" class="btn btn-ghost btn-icon lg:hidden" type="button" aria-label="Abrir menu de missões" aria-controls="sidebar" aria-expanded="false">
+        <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#panel-left"/></svg>
+      </button>
+      <h1 id="title" class="min-w-0 truncate px-1 text-[15px] font-medium">Nova missão</h1>
+      <span id="phaseBadge" class="badge max-sm:hidden" hidden></span>
+      <div class="ml-auto flex items-center gap-0.5">
+        <button id="bell" class="btn btn-ghost btn-icon relative" type="button" aria-label="Avisos" aria-expanded="false" aria-controls="notifPanel" title="Avisos">
+          <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#bell"/></svg>
+          <span id="badge" class="absolute top-1 right-1 min-w-4 rounded-full bg-foreground px-1 text-center text-[10px] leading-4 font-semibold text-background" hidden>0</span>
+        </button>
+        <button id="theme" class="btn btn-ghost btn-icon" type="button" aria-label="Alternar tema claro e escuro" title="Alternar tema">
+          <svg class="icon size-[18px] dark:hidden" aria-hidden="true"><use href="/static/icons.svg#moon"/></svg>
+          <svg class="icon hidden size-[18px] dark:block" aria-hidden="true"><use href="/static/icons.svg#sun"/></svg>
+        </button>
       </div>
-    </section>
-  </div>
-</header>
 
-<div class="mx-auto grid max-w-5xl gap-x-8 gap-y-4 px-4 py-6 lg:grid-cols-[12.5rem_minmax(0,1fr)]">
-  <nav aria-label="Etapas da missão" class="lg:sticky lg:top-20 lg:self-start">
-    <ol id="rail" class="rail"></ol>
-  </nav>
-
-  <main class="min-w-0 space-y-5">
-
-    <!-- Nova missão -->
-    <section id="start" class="card" aria-labelledby="startTitle">
-      <div class="card-header"><h2 id="startTitle" class="card-title">Nova missão</h2>
-        <span class="text-[13px] text-muted-foreground">Escopo, plano, sua aprovação, execução e validação final.</span></div>
-      <div class="card-body space-y-5">
-        <div>
-          <label class="label" for="mission">O que o agente deve fazer</label>
-          <textarea id="mission" class="field" placeholder="Descreva o resultado que você quer, com o que importa para você."></textarea>
+      <section id="notifPanel" class="card absolute top-full right-3 z-30 mt-2 w-[min(24rem,calc(100vw-1.5rem))] shadow-lg" aria-label="Avisos" hidden>
+        <div class="border-b px-4 py-3">
+          <h2 class="text-sm font-semibold">Avisos</h2>
+          <p class="text-[13px] text-muted-foreground">Só o que pede você: plano, perguntas e resultado final.</p>
         </div>
-
-        <div>
-          <div class="mb-1.5 flex flex-wrap items-center gap-2">
-            <label class="label mb-0" for="base">Pasta de trabalho</label>
-            <span id="baseKind" class="badge"></span>
-          </div>
-          <div class="flex gap-2">
-            <div class="relative min-w-0 flex-1">
-              <svg class="icon pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg>
-              <input id="base" class="field pl-9 font-mono text-[13px]" type="text" spellcheck="false" autocomplete="off" aria-describedby="baseHint baseErr">
-            </div>
-            <button id="baseReset" class="btn btn-outline" type="button">Usar a padrão</button>
-          </div>
-          <p id="baseHint" class="hint"></p>
-          <p id="baseErr" class="error" role="alert"></p>
+        <div id="notes" class="max-h-[60vh] overflow-auto px-4"></div>
+        <div class="flex flex-wrap items-center gap-3 border-t px-4 py-3">
+          <button id="desktop" class="btn btn-outline btn-sm" type="button">Avisos do navegador</button>
+          <span id="desktopNote" class="text-[13px] text-muted-foreground"></span>
         </div>
+      </section>
+    </header>
 
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div>
-            <span class="label" id="backendLabel">Modelo local</span>
-            <div id="backend" class="segmented" role="radiogroup" aria-labelledby="backendLabel"></div>
-          </div>
-          <div>
-            <span class="label" id="effortLabel">Esforço de raciocínio</span>
-            <div id="effort" class="segmented" role="radiogroup" aria-labelledby="effortLabel"></div>
-          </div>
-        </div>
-        <div>
-          <label class="label" for="model">Nome do modelo <span class="font-normal text-muted-foreground">(vazio usa o padrão da configuração)</span></label>
-          <input id="model" class="field" list="models" placeholder="ex.: qwen3:4b" autocomplete="off"><datalist id="models"></datalist>
-          <p id="backendNote" class="hint"></p>
-        </div>
+    <main id="scroller" class="min-h-0 flex-1 overflow-y-auto">
+      <section id="welcome" class="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10">
+        <svg class="mb-6 size-12 text-foreground" viewBox="0 0 32 32" aria-hidden="true"><use href="#mark"/></svg>
+        <h2 class="text-[28px] leading-tight font-semibold tracking-tight text-balance sm:text-[32px]">O que vamos resolver?</h2>
+        <p class="mt-2 max-w-xl text-pretty text-muted-foreground">Descreva o resultado que você quer. O modelo local tira dúvidas, propõe um plano, só executa depois do seu OK e confere o resultado no fim.</p>
+        <ol class="mt-8 grid gap-px overflow-hidden rounded-xl border bg-border text-[13px] grid-cols-2 sm:grid-cols-4">
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">01</span><p class="mt-1 font-medium">Escopo</p><p class="text-muted-foreground">Pergunta só o que falta.</p></li>
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">02</span><p class="mt-1 font-medium">Plano</p><p class="text-muted-foreground">Você aprova ou pede ajuste.</p></li>
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">03</span><p class="mt-1 font-medium">Execução</p><p class="text-muted-foreground">Numa pasta isolada.</p></li>
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">04</span><p class="mt-1 font-medium">Validação</p><p class="text-muted-foreground">Critério por critério.</p></li>
+        </ol>
+      </section>
+      <div id="thread" class="thread" hidden></div>
+    </main>
 
-        <div class="flex flex-wrap items-center gap-3">
-          <button id="go" class="btn" type="button">
-            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"/></svg>Iniciar missão</button>
-          <span class="text-[13px] text-muted-foreground">Nada roda antes de você aprovar o plano.</span>
-        </div>
-        <p id="startErr" class="error" role="alert"></p>
-      </div>
-    </section>
-
-    <section id="recent" class="hidden" aria-labelledby="recentTitle">
-      <h2 id="recentTitle" class="mb-1 text-sm font-semibold">Missões recentes</h2>
-      <div id="recentList" class="card px-5"></div>
-    </section>
-
-    <!-- Missão em andamento -->
-    <section id="status" class="hidden space-y-3" aria-live="polite">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span id="phase" class="badge"></span>
-        <span id="queued" class="text-[13px] text-muted-foreground"></span>
-        <span class="ml-auto flex gap-2">
-          <button id="cancel" class="btn btn-destructive btn-sm" type="button">
-            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#ban"/></svg>Cancelar</button>
-          <button id="again" class="btn btn-outline btn-sm" type="button">
-            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>Nova missão</button>
+    <footer class="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div id="status" class="statusbar" role="status" hidden>
+        <span id="statusIcon" class="grid size-5 shrink-0 place-items-center"></span>
+        <span class="min-w-0 flex-1 line-clamp-2">
+          <span id="statusDoing" class="font-medium"></span>
+          <span id="statusDetail" class="text-muted-foreground"></span>
+        </span>
+        <span class="flex items-center gap-3 max-sm:basis-full max-sm:pl-8">
+          <span class="counter" title="Tempo de trabalho do modelo nesta missão">
+            <svg class="icon size-3.5" aria-hidden="true"><use href="/static/icons.svg#clock"/></svg><span id="countTime">0s</span>
+          </span>
+          <span class="counter" title="Tokens usados nesta missão, todas as etapas">
+            <svg class="icon size-3.5" aria-hidden="true"><use href="/static/icons.svg#coins"/></svg><span id="countTokens">0</span>
+          </span>
+          <span class="counter max-sm:hidden" title="Chamadas ao modelo nesta missão">
+            <svg class="icon size-3.5" aria-hidden="true"><use href="/static/icons.svg#cpu"/></svg><span id="countCalls">0</span>
+          </span>
         </span>
       </div>
-      <p id="missionText" class="text-[17px] leading-snug font-medium tracking-tight"></p>
-      <div class="rounded-lg border bg-card px-4 py-3">
-        <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-          <svg class="icon text-muted-foreground" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg>
-          <span class="text-[13px] font-medium">Pasta de trabalho desta missão</span>
-          <button id="copyPath" class="btn btn-ghost btn-sm ml-auto" type="button">
-            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#copy"/></svg><span>Copiar caminho</span></button>
-        </div>
-        <p id="workspacePath" class="path mt-2"></p>
-        <p class="mt-1.5 text-[13px] text-muted-foreground">Os arquivos criados pelo agente ficam aqui. Ele não enxerga nada fora desta pasta.</p>
-      </div>
-      <div id="errorBox" class="alert alert-destructive hidden" role="alert">
-        <svg class="icon mt-0.5" aria-hidden="true"><use href="/static/icons.svg#circle-alert"/></svg><span id="error"></span></div>
-    </section>
 
-    <section id="clarify" class="card hidden" aria-labelledby="clarifyTitle">
-      <div class="card-header"><h2 id="clarifyTitle" class="card-title">Antes do plano, algumas perguntas</h2>
-        <span class="text-[13px] text-muted-foreground">O escopo ainda está aberto.</span></div>
-      <div class="card-body space-y-6">
-        <div id="questions" class="space-y-6"></div>
-        <div class="flex flex-wrap items-center gap-3">
-          <button id="sendAnswers" class="btn" type="button">Enviar respostas</button>
-          <span id="clarErr" class="error mt-0" role="alert"></span>
-        </div>
-      </div>
-    </section>
-
-    <section id="planBox" class="card hidden" aria-labelledby="planTitle">
-      <div class="card-header"><h2 id="planTitle" class="card-title">Plano</h2>
-        <span id="planStatus" class="text-[13px] text-muted-foreground"></span></div>
-      <div class="card-body space-y-6">
-        <div>
-          <p id="goal" class="text-base leading-snug font-medium"></p>
-          <p id="assumptions" class="hint"></p>
-        </div>
-        <ol id="tasks" class="space-y-0"></ol>
-        <div>
-          <h3 class="mb-1 text-sm font-semibold">Critérios de conclusão</h3>
-          <p class="mb-2 text-[13px] text-muted-foreground">Conferidos uma única vez, no final.</p>
-          <ul id="criteria"></ul>
-        </div>
-        <div>
-          <h3 class="mb-2 text-sm font-semibold">Estimativas do sistema</h3>
-          <dl id="estimates" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm"></dl>
-        </div>
-      </div>
-      <div id="approveBar" class="hidden space-y-4 rounded-b-xl border-t bg-muted/50 px-5 py-4">
-        <div class="flex flex-wrap items-center gap-3">
-          <button id="approve" class="btn" type="button">
-            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#shield-check"/></svg>Aprovar e executar</button>
-          <span class="text-[13px] text-muted-foreground">Sem a sua aprovação, nada executa.</span>
-        </div>
-        <div>
-          <label class="label" for="feedback">Ou peça mudanças no plano</label>
-          <div class="flex gap-2">
-            <input id="feedback" class="field" placeholder="ex.: junte as tarefas 2 e 3" autocomplete="off">
-            <button id="revise" class="btn btn-outline" type="button">
-              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#rotate-ccw"/></svg>Novo plano</button>
+      <form id="composer" class="composer relative mx-auto w-full max-w-3xl" novalidate>
+        <label for="input" class="sr-only">Mensagem</label>
+        <textarea id="input" rows="1" maxlength="4000" placeholder="Descreva a missão…" autocomplete="off"></textarea>
+        <div class="flex items-center gap-0.5 px-2 pb-2">
+          <div class="sm:relative">
+            <button id="modelChip" class="chip" type="button" aria-expanded="false" aria-controls="modelPop" title="Modelo e esforço">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#cpu"/></svg>
+              <span id="modelLabel" class="max-w-[8.5rem] truncate sm:max-w-[14rem]">Modelo</span>
+              <svg class="icon chip-chev size-3.5" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
+            </button>
+            <div id="modelPop" class="popover space-y-4" role="dialog" aria-label="Modelo" hidden>
+              <div>
+                <span class="label">Servidor do modelo</span>
+                <div id="backend" class="segmented" role="radiogroup" aria-label="Servidor do modelo"></div>
+              </div>
+              <div>
+                <label class="label" for="model">Modelo</label>
+                <input id="model" class="field" type="text" list="models" spellcheck="false" autocomplete="off" placeholder="o padrão do servidor">
+                <datalist id="models"></datalist>
+                <p id="backendNote" class="hint"></p>
+              </div>
+              <div>
+                <span class="label">Esforço</span>
+                <div id="effort" class="segmented" role="radiogroup" aria-label="Esforço"></div>
+                <p class="hint">Mais esforço: mais tempo pensando e mais rodadas por tarefa.</p>
+              </div>
+            </div>
           </div>
+          <div class="min-w-0 sm:relative">
+            <button id="folderChip" class="chip" type="button" aria-expanded="false" aria-controls="folderPop" title="Pasta onde as missões criam arquivos">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg>
+              <span id="folderLabel" class="truncate max-sm:max-w-[7rem] sm:max-w-[16rem]">Pasta</span>
+              <svg class="icon chip-chev size-3.5" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
+            </button>
+            <div id="folderPop" class="popover" role="dialog" aria-label="Pasta de trabalho" hidden>
+              <div class="mb-1.5 flex items-center gap-2">
+                <label class="label mb-0" for="base">Pasta das missões</label>
+                <span id="baseKind" class="badge"></span>
+              </div>
+              <input id="base" class="field font-mono text-[13px]" type="text" spellcheck="false" autocomplete="off" aria-describedby="baseHint baseErr">
+              <p id="baseHint" class="hint"></p>
+              <p id="baseErr" class="error" role="alert"></p>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button id="baseSave" class="btn btn-sm" type="button">Usar esta pasta</button>
+                <button id="baseReset" class="btn btn-ghost btn-sm" type="button">Voltar à padrão</button>
+              </div>
+            </div>
+          </div>
+          <span class="flex-1"></span>
+          <button id="send" class="btn btn-icon rounded-full" type="submit" aria-label="Enviar" title="Enviar (Enter)">
+            <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#arrow-up"/></svg>
+          </button>
+          <button id="stop" class="btn btn-icon rounded-full" type="button" aria-label="Parar a missão" title="Parar a missão" hidden>
+            <svg class="icon size-3.5 fill-current" aria-hidden="true"><use href="/static/icons.svg#square"/></svg>
+          </button>
         </div>
-      </div>
-      <p id="planErr" class="error px-5 pb-3" role="alert"></p>
-    </section>
-
-    <section id="run" class="card hidden" aria-labelledby="runTitle">
-      <div class="card-header"><h2 id="runTitle" class="card-title">Execução</h2>
-        <span class="text-[13px] text-muted-foreground">Tempo e tokens reais, contra o estimado.</span></div>
-      <div class="card-body space-y-4">
-        <div id="meters" class="grid gap-x-6 gap-y-4 sm:grid-cols-3"></div>
-        <div id="log" class="log" role="log" aria-label="Registro da execução" tabindex="0"></div>
-      </div>
-    </section>
-
-    <section id="result" class="card hidden" aria-labelledby="resultTitle">
-      <div class="card-header"><h2 id="resultTitle" class="card-title">Validação final</h2>
-        <span id="resultStatus" class="text-[13px] text-muted-foreground"></span></div>
-      <div class="card-body space-y-6">
-        <div id="validation" class="space-y-4"></div>
-        <div>
-          <h3 class="mb-1 text-sm font-semibold">Arquivos da pasta de trabalho</h3>
-          <p id="resultPath" class="path mb-3"></p>
-          <div id="files" class="flex flex-wrap gap-2"></div>
-          <pre id="fileView" class="log mt-3 hidden whitespace-pre-wrap"></pre>
-        </div>
-      </div>
-    </section>
-
-  </main>
+      </form>
+      <p id="composerHint" class="mx-auto mt-2 max-w-3xl px-1 [overflow-wrap:anywhere] text-center text-[12px] text-muted-foreground"></p>
+    </footer>
+  </div>
 </div>
 
-<!-- Instruções permanentes e agendamentos -->
+<!-- Instruções, missões recorrentes e diagnóstico -->
 <dialog id="settings" class="sheet" aria-labelledby="settingsTitle">
-  <div class="flex items-center gap-3 border-b px-5 py-3.5">
-    <h2 id="settingsTitle" class="card-title">Instruções e agendamentos</h2>
-    <button id="closeSettings" class="btn btn-ghost btn-icon ml-auto" type="button" aria-label="Fechar">
-      <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
-  </div>
-  <div class="flex gap-1 border-b px-3" role="tablist">
-    <button class="tab" role="tab" type="button" id="tabInstr" aria-selected="true" aria-controls="paneInstr">Instruções permanentes</button>
-    <button class="tab" role="tab" type="button" id="tabSched" aria-selected="false" aria-controls="paneSched">Missões recorrentes</button>
-  </div>
-  <div class="max-h-[calc(100dvh-7rem)] overflow-auto px-5 py-4">
-    <div id="paneInstr" role="tabpanel" aria-labelledby="tabInstr" class="space-y-3">
-      <label class="label" for="instructions">Lidas no início de toda execução. Só você as edita.</label>
-      <textarea id="instructions" class="field min-h-40" placeholder="ex.: responda em português; prefira relatórios curtos"></textarea>
-      <div class="flex items-center gap-3">
-        <button id="saveInstr" class="btn btn-outline" type="button">Salvar instruções</button>
-        <span id="instrNote" class="text-[13px] text-muted-foreground" role="status"></span>
-      </div>
+  <div class="flex h-full flex-col">
+    <div class="flex items-center gap-3 border-b px-5 py-3.5">
+      <h2 id="settingsTitle" class="text-base font-semibold">Instruções e agendamentos</h2>
+      <button id="closeSettings" class="btn btn-ghost btn-icon ml-auto" type="button" aria-label="Fechar">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
+      </button>
     </div>
-    <div id="paneSched" role="tabpanel" aria-labelledby="tabSched" class="hidden space-y-4">
-      <div class="alert">
-        <svg class="icon mt-0.5" aria-hidden="true"><use href="/static/icons.svg#shield-check"/></svg>
-        <span>Cada execução gera um plano que ainda espera a sua aprovação. Não há execução sem aprovação.</span></div>
-      <div id="schedules"></div>
-      <div class="space-y-3 border-t pt-4">
-        <label class="label" for="schedMission">Nova missão recorrente</label>
-        <textarea id="schedMission" class="field min-h-20" placeholder="O que o agente deve fazer a cada vez"></textarea>
-        <p id="schedWith" class="hint mt-0"></p>
-        <div class="max-w-48">
-          <label class="label" for="schedEvery">A cada (minutos)</label>
-          <input id="schedEvery" class="field" type="number" min="5" value="1440">
-        </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <button id="addSched" class="btn btn-outline" type="button">
-            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#calendar-clock"/></svg>Agendar</button>
-          <span id="schedErr" class="error mt-0" role="alert"></span>
-        </div>
-      </div>
+    <div class="flex gap-1 overflow-x-auto border-b px-5" role="tablist">
+      <button id="tabInstr" class="tab" type="button" role="tab" aria-selected="true" aria-controls="paneInstr">Instruções</button>
+      <button id="tabSched" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneSched">Recorrentes</button>
+      <button id="tabDiag" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneDiag">Diagnóstico</button>
     </div>
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+      <section id="paneInstr" role="tabpanel" aria-labelledby="tabInstr" class="space-y-3">
+        <p class="text-sm text-muted-foreground">Valem para todas as missões: o modelo lê no início de cada etapa.</p>
+        <label class="label" for="instructions">Instruções permanentes</label>
+        <textarea id="instructions" class="field min-h-56" maxlength="4000" placeholder="Ex.: responda em português; prefira arquivos Markdown; nunca apague arquivos."></textarea>
+        <div class="flex items-center gap-3">
+          <button id="saveInstr" class="btn" type="button">Salvar instruções</button>
+          <span id="instrNote" class="text-[13px] text-muted-foreground" role="status"></span>
+        </div>
+      </section>
+      <section id="paneSched" role="tabpanel" aria-labelledby="tabSched" class="space-y-5" hidden>
+        <div class="space-y-3">
+          <label class="label" for="schedMission">Nova missão recorrente</label>
+          <textarea id="schedMission" class="field" maxlength="4000" placeholder="O que fazer a cada rodada."></textarea>
+          <div class="flex flex-wrap items-end gap-3">
+            <div>
+              <label class="label" for="schedEvery">A cada (minutos)</label>
+              <input id="schedEvery" class="field w-32" type="number" min="1" value="60">
+            </div>
+            <button id="addSched" class="btn" type="button">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#calendar-clock"/></svg><span>Agendar</span>
+            </button>
+          </div>
+          <p id="schedWith" class="hint"></p>
+          <p id="schedErr" class="error" role="alert"></p>
+        </div>
+        <div>
+          <h3 class="mb-1 text-sm font-semibold">Agendadas</h3>
+          <div id="schedules"></div>
+        </div>
+      </section>
+      <section id="paneDiag" role="tabpanel" aria-labelledby="tabDiag" class="space-y-4" hidden>
+        <p class="text-sm text-muted-foreground">Detalhes técnicos do servidor, para quando algo não funcionar como esperado.</p>
+        <dl id="diag" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm"></dl>
+      </section>
+    </div>
+  </div>
+</dialog>
+
+<!-- Visualizar um arquivo da pasta da missão -->
+<dialog id="fileDialog" class="modal" aria-labelledby="fileTitle">
+  <div class="flex max-h-[85dvh] flex-col">
+    <div class="flex items-center gap-3 border-b px-5 py-3">
+      <svg class="icon text-muted-foreground" aria-hidden="true"><use href="/static/icons.svg#file-text"/></svg>
+      <h2 id="fileTitle" class="min-w-0 truncate font-mono text-sm font-medium"></h2>
+      <button id="closeFile" class="btn btn-ghost btn-icon ml-auto" type="button" aria-label="Fechar">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
+      </button>
+    </div>
+    <pre id="fileBody" class="min-h-0 flex-1 overflow-auto bg-code px-5 py-4 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap"></pre>
   </div>
 </dialog>
 

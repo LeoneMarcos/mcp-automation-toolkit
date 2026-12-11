@@ -10,18 +10,20 @@ import contextlib
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 from mcp import Client
+from pydantic import BaseModel
 
 from ..agent import server_parameters
 from .config import BACKENDS, EFFORTS, Backend, Effort, Settings
 from .durable import Db, DurableState, Message
 from .executor import repair_prompt, run_task, system_prompt, task_prompt
 from .inbox import InboxEvent
-from .llm import LLM, BackendError, Usage, open_llm
+from .llm import LLM, BackendError, ChatMessage, Reply, SchemaError, Usage, open_llm
 from .memory import Memory
 from .meter import Calibration, Meter
 from .models import TERMINAL, DeferredCall, Mission, Phase
@@ -47,9 +49,98 @@ class Rejected(Exception):
         self.status = status
 
 
+@dataclass
+class Activity:
+    """What the agent is doing right now, for the person watching. In memory only: it describes
+    the run in progress, and the totals it gathers are saved on the mission when the run ends."""
+
+    doing: str
+    started: float
+    detail: str = ""
+    model_since: float | None = None
+    tokens: int = 0
+    calls: int = 0
+
+    def view(self, now: float) -> dict[str, object]:
+        return {
+            "doing": self.doing,
+            "detail": self.detail,
+            "model_seconds": round(now - self.model_since, 1) if self.model_since else None,
+        }
+
+
+class Observed:
+    """The mission's model, watched: each call updates the live status and counters, and any
+    reasoning the server returns is logged for the person to read."""
+
+    def __init__(self, inner: LLM, harness: "Harness", mission: Mission) -> None:
+        self.inner, self.harness, self.mission = inner, harness, mission
+        self.backend, self.model = inner.backend, inner.model
+
+    async def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        schema: type[BaseModel] | None = None,
+        effort: Effort = "medium",
+    ) -> Reply:
+        activity = self.harness.activity.get(self.mission.id)
+        if activity is not None:
+            activity.model_since = time.time()
+        try:
+            reply = await self.inner.chat(messages, tools=tools, schema=schema, effort=effort)
+        finally:
+            if activity is not None:
+                activity.model_since = None
+        if activity is not None:
+            activity.tokens += reply.usage.prompt_tokens + reply.usage.completion_tokens
+            activity.calls += 1
+        if reply.thinking:
+            doing = activity.doing if activity is not None else ""
+            self.harness.log(self.mission, "thinking", {"text": reply.thinking, "during": doing})
+        return reply
+
+
+# Shown to the person instead of the technical error (which goes to the server log).
+SCHEMA_FAILURES = {
+    "ScopeAssessment": "avaliar o escopo da missão",
+    "PlanDraft": "montar um plano completo",
+    "JudgeVerdicts": "julgar os critérios de conclusão",
+}
+
+
+def friendly(error: BackendError) -> str:
+    if isinstance(error, SchemaError):
+        what = SCHEMA_FAILURES.get(error.schema, "responder no formato esperado")
+        return (
+            f"O modelo local não conseguiu {what}, mesmo depois de receber os erros de volta. "
+            "Tente de novo; um esforço maior ou um modelo maior costuma resolver."
+        )
+    text = str(error)
+    if text.startswith("Cannot reach Ollama"):
+        return "Não consegui falar com o Ollama. Ele está aberto neste computador?"
+    if text.startswith("Ollama does not have the model"):
+        model = text.split("'")[1] if text.count("'") >= 2 else ""
+        return f"O Ollama não tem o modelo {model}. Baixe com: ollama pull {model}"
+    if text.startswith("Cannot reach LM Studio"):
+        return "Não consegui falar com o LM Studio. Ligue o servidor local dele (aba Developer)."
+    if text.startswith("LM Studio reports no model"):
+        return "O LM Studio não tem nenhum modelo carregado. Carregue um no aplicativo."
+    return "O servidor do modelo local respondeu com um erro. O detalhe está no log do harness."
+
+
 class Cancelled(Exception):
     pass
 
+
+# What the person sees while the worker handles each kind of request.
+STARTING = {
+    "mission.created": "Lendo a missão e avaliando o escopo",
+    "answers.submitted": "Relendo a missão com as suas respostas",
+    "plan.revision_requested": "Refazendo o plano com o seu pedido",
+    "approval.granted": "Preparando a execução do plano aprovado",
+}
 
 PRECONDITIONS: dict[str, frozenset[str]] = {
     # A phase an event can find after a crash is accepted too, so re-delivery resumes the work.
@@ -85,6 +176,7 @@ class Harness:
         self.cancel_flags: set[str] = set()
         self.present: set[str] = set()  # the person is on screen: do not notify what they asked for
         self.live: dict[str, Meter] = {}
+        self.activity: dict[str, Activity] = {}
         self.tasks: list[asyncio.Task[None]] = []
         self.owner = secrets.token_hex(8)
         self.has_lease = False
@@ -121,7 +213,7 @@ class Harness:
             if mission.phase not in {"executing", "validating"}:
                 continue
             if mission.plan is None:
-                mission.phase, mission.error = "failed", "Interrupted by a restart."
+                mission.phase, mission.error = "failed", "Interrompida por um reinício do harness."
                 self.store.save(mission)
                 continue
             mission.approved_hash = None
@@ -198,7 +290,7 @@ class Harness:
     def get(self, mission_id: str) -> Mission:
         mission = self.store.load(mission_id)
         if mission is None:
-            raise Rejected("Unknown mission.", 404)
+            raise Rejected("Missão não encontrada.", 404)
         return mission
 
     async def create(
@@ -211,7 +303,7 @@ class Harness:
     ) -> Mission:
         text = text.strip()
         if not text or len(text) > MAX_MISSION_CHARS:
-            raise Rejected(f"Describe the mission in 1-{MAX_MISSION_CHARS} characters.", 422)
+            raise Rejected(f"Descreva a missão em 1 a {MAX_MISSION_CHARS} caracteres.", 422)
         mission_id = self.store.new_id()
         mission = Mission(
             id=mission_id,
@@ -236,9 +328,9 @@ class Harness:
         mission = self.require(mission_id, "clarifying")
         wanted = {q.id for q in mission.questions}
         if set(answers) != wanted:
-            raise Rejected("Answer every question.", 422)
+            raise Rejected("Responda todas as perguntas.", 422)
         if any(not a.strip() or len(a) > MAX_ANSWER_CHARS for a in answers.values()):
-            raise Rejected("Answers must be 1-500 characters.", 422)
+            raise Rejected("Cada resposta precisa ter de 1 a 500 caracteres.", 422)
         clean = {k: v.strip() for k, v in answers.items()}
         await self.state.put(
             InboxEvent(
@@ -253,7 +345,7 @@ class Harness:
         mission = self.require(mission_id, "awaiting_approval")
         pending = mission.pending
         if pending is None or pending.id != call_id or pending.plan_hash != plan_hash:
-            raise Rejected("That approval is not for the plan currently waiting.")
+            raise Rejected("Essa aprovação não é do plano que está esperando. Recarregue a página.")
         await self.state.put(
             InboxEvent(
                 type="approval.granted",
@@ -267,7 +359,7 @@ class Harness:
         self.require(mission_id, "awaiting_approval")
         feedback = feedback.strip()
         if not feedback or len(feedback) > MAX_ANSWER_CHARS:
-            raise Rejected("Describe the change in 1-500 characters.", 422)
+            raise Rejected("Descreva a mudança em 1 a 500 caracteres.", 422)
         await self.state.put(
             InboxEvent(
                 type="plan.revision_requested",
@@ -280,7 +372,7 @@ class Harness:
     async def cancel(self, mission_id: str) -> None:
         mission = self.get(mission_id)
         if mission.phase in TERMINAL:
-            raise Rejected("The mission already finished.")
+            raise Rejected("A missão já terminou.")
         self.cancel_flags.add(mission_id)  # interrupt policy: a running run notices at once
         await self.state.put(
             InboxEvent(type="mission.cancelled", mission_id=mission_id, dedupe_key="cancelled")
@@ -289,10 +381,38 @@ class Harness:
     def require(self, mission_id: str, phase: Phase) -> Mission:
         mission = self.get(mission_id)
         if mission.phase != phase:
-            raise Rejected(f"The mission is '{mission.phase}', not '{phase}'.")
+            raise Rejected("A missão mudou de etapa enquanto isso. Recarregue a página.")
         return mission
 
     # -- worker -------------------------------------------------------------------------------
+    @contextlib.asynccontextmanager
+    async def model(self, mission: Mission) -> AsyncIterator[LLM]:
+        async with self.llm_factory(mission.backend, mission.model) as llm:
+            yield Observed(llm, self, mission)
+
+    def doing(self, mission: Mission, text: str, detail: str = "") -> None:
+        activity = self.activity.get(mission.id)
+        if activity is not None:
+            activity.doing, activity.detail = text, detail
+
+    def retrying(self, mission: Mission, what: str) -> Callable[[str], None]:
+        def note(problem: str) -> None:
+            log.info("mission %s: %s draft rejected, asking again:\n%s", mission.id, what, problem)
+            self.log(mission, "retry", {"what": what})
+            self.doing(mission, f"O rascunho do {what} veio incompleto; pedindo a correção")
+
+        return note
+
+    def settle(self, mission: Mission) -> None:
+        """Add what this run spent to the mission's totals."""
+        activity = self.activity.pop(mission.id, None)
+        if activity is None:
+            return
+        mission.tokens_total += activity.tokens
+        mission.model_calls += activity.calls
+        mission.busy_seconds = round(mission.busy_seconds + time.time() - activity.started, 1)
+        self.store.save(mission)
+
     def log(self, mission: Mission, kind: str, data: dict[str, object]) -> LogEvent:
         return self.store.append(mission.id, kind, data)
 
@@ -377,8 +497,11 @@ class Harness:
         mission = self.store.load(event.mission_id)
         if mission is None or mission.phase in TERMINAL:
             return
+        allowed = PRECONDITIONS.get(event.type)
+        starting = STARTING.get(event.type)
+        if starting is not None and allowed is not None and mission.phase in allowed:
+            self.activity[mission.id] = Activity(doing=starting, started=time.time())
         try:
-            allowed = PRECONDITIONS.get(event.type)
             if event.type == "mission.cancelled":
                 await self.finish(mission, "cancelled")
             elif event.type == "timer.followup":
@@ -393,6 +516,7 @@ class Harness:
                 note = str(event.payload.get("feedback", ""))[:500]
                 if not mission.revision_notes or mission.revision_notes[-1] != note:
                     mission.revision_notes.append(note)
+                    self.log(mission, "revision", {"feedback": note})
                 mission.pending = mission.approved_hash = None
                 self.present.add(mission.id)  # they asked for this plan; they are looking at it
                 await self.plan(mission)
@@ -400,12 +524,24 @@ class Harness:
                 await self.start_execution(mission, event.payload)
         except Cancelled:
             await self.finish(mission, "cancelled")
+        except SchemaError as error:
+            log.warning(
+                "mission %s: the model never produced a valid %s:\n%s",
+                mission.id,
+                error.schema,
+                error.detail,
+            )
+            await self.finish(mission, "failed", friendly(error))
         except BackendError as error:
-            await self.finish(mission, "failed", str(error))
-        except Exception as error:
+            log.warning("mission %s: model server error: %s", mission.id, error)
+            await self.finish(mission, "failed", friendly(error))
+        except Exception:
             log.exception("mission %s failed", mission.id)
-            await self.finish(mission, "failed", f"Unexpected error ({type(error).__name__}).")
+            await self.finish(
+                mission, "failed", "Algo deu errado no harness. O detalhe está no log do servidor."
+            )
         finally:
+            self.settle(mission)
             self.cancel_flags.discard(mission.id)
             self.present.discard(mission.id)
             self.live.pop(mission.id, None)
@@ -460,15 +596,26 @@ class Harness:
 
     # phase 1
     async def scope(self, mission: Mission) -> None:
-        async with self.llm_factory(mission.backend, mission.model) as llm:
-            assessment, usages = await assess_scope(llm, mission, self.memory.context())
+        async with self.model(mission) as llm:
+            assessment, usages = await assess_scope(
+                llm, mission, self.memory.context(), self.retrying(mission, "escopo")
+            )
         self.observe(usages)
         mission.scope_summary = assessment.summary
         mission.assumptions = assessment.assumptions
-        asking = (
+        asking = bool(
             not assessment.closed
             and assessment.questions
             and mission.clarification_rounds < self.settings.max_clarification_rounds
+        )
+        self.log(
+            mission,
+            "scope",
+            {
+                "summary": assessment.summary,
+                "assumptions": assessment.assumptions,
+                "questions": [q.model_dump() for q in assessment.questions] if asking else [],
+            },
         )
         if asking:
             mission.questions = assessment.questions
@@ -482,9 +629,9 @@ class Harness:
         answers = payload.get("answers")
         assert isinstance(answers, dict)
         if mission.questions:  # an answer redelivered after a crash is already applied
-            mission.exchanges += exchanges_from(
-                mission, {str(k): str(v) for k, v in answers.items()}
-            )
+            new = exchanges_from(mission, {str(k): str(v) for k, v in answers.items()})
+            mission.exchanges += new
+            self.log(mission, "answers", {"pairs": [e.model_dump() for e in new]})
         mission.questions = []
         await self.move(mission, "scoping")
         await self.scope(mission)
@@ -492,12 +639,27 @@ class Harness:
     # phase 2
     async def plan(self, mission: Mission) -> None:
         await self.move(mission, "planning")
-        async with self.llm_factory(mission.backend, mission.model) as llm:
+        self.doing(
+            mission,
+            "Refazendo o plano com o seu pedido" if mission.revision_notes else "Montando o plano",
+        )
+        async with self.model(mission) as llm:
             plan, usages = await make_plan(
-                llm, mission, self.settings, self.calibration, self.memory.context()
+                llm,
+                mission,
+                self.settings,
+                self.calibration,
+                self.memory.context(),
+                self.retrying(mission, "plano"),
             )
         self.observe(usages)
         mission.plan, mission.plan_hash = plan, plan.digest()
+        est = plan.estimates
+        self.log(
+            mission,
+            "plan",
+            {"hash": mission.plan_hash, "tasks": est.task_count, "seconds": est.seconds},
+        )
         mission.pending = self.new_pending(mission)  # the run ends; only an approval resumes it
         await self.move(mission, "awaiting_approval")
 
@@ -514,6 +676,7 @@ class Harness:
             self.log(mission, "ignored", {"event": "approval.granted", "reason": "stale"})
             return
         mission.approved_hash, mission.pending = pending.plan_hash, None
+        self.log(mission, "approved", {"hash": pending.plan_hash})
         await self.execute(mission)
 
     async def execute(self, mission: Mission) -> None:
@@ -537,11 +700,20 @@ class Harness:
         )
         cancelled = lambda: mission.id in self.cancel_flags  # noqa: E731
 
+        total = len(plan.tasks)
+
         def emit(kind: str, data: dict[str, object]) -> None:
             self.log(mission, kind, data)
+            if kind == "task_start" and data.get("task"):
+                self.doing(
+                    mission, f"Executando a tarefa {data['task']} de {total}: {data['title']}"
+                )
+            elif kind == "tool":
+                self.doing(mission, self.activity_text(mission), f"usou {data['name']}")
 
+        self.doing(mission, "Preparando a pasta de trabalho e as ferramentas")
         async with AsyncExitStack() as stack:
-            llm = await stack.enter_async_context(self.llm_factory(mission.backend, mission.model))
+            llm = await stack.enter_async_context(self.model(mission))
             if settings.issues is not None:
                 session = await stack.enter_async_context(
                     Client(server_parameters(settings.issues))
@@ -578,6 +750,7 @@ class Harness:
                 if mission.id in self.cancel_flags:
                     raise Cancelled
                 mission.attempt = attempt
+                self.doing(mission, f"Conferindo os critérios de conclusão (tentativa {attempt})")
                 verdict = await validate(
                     plan, workspace, toolbox.inspected, llm, mission.effort, attempt
                 )
@@ -590,6 +763,8 @@ class Harness:
                 if stopped or attempt > settings.validation_retries:
                     break
                 await self.move(mission, "executing")  # specific failures go back, once per retry
+                emit("repair_start", {"attempt": attempt, "failed": len(verdict.failures())})
+                self.doing(mission, "Corrigindo o que a validação apontou")
                 outcome = await run_task(
                     llm,
                     toolbox,
@@ -621,9 +796,9 @@ class Harness:
             None
             if final.passed
             else (
-                f"Stopped by the {mission.stopped_by}."
+                f"Parou no limite de segurança: {mission.stopped_by}."
                 if mission.stopped_by
-                else "Completion criteria were still unmet after the retries."
+                else "Alguns critérios de conclusão continuaram sem cumprir depois das correções."
             )
         )
         await self.finish(mission, "done" if final.passed else "failed", reason)
@@ -645,7 +820,20 @@ class Harness:
         data["workspace"] = str(self.workspace_dir(mission))
         data["meter"] = meter.snapshot() if meter else mission.usage
         data["queued"] = mission.phase in {"scoping", "planning"} and self.busy_with_other(mission)
+        now = time.time()
+        activity = self.activity.get(mission.id)
+        data["activity"] = activity.view(now) if activity is not None else None
+        data["totals"] = {
+            "tokens": mission.tokens_total + (activity.tokens if activity else 0),
+            "calls": mission.model_calls + (activity.calls if activity else 0),
+            "seconds": round(mission.busy_seconds + (now - activity.started if activity else 0), 1),
+            "running": activity is not None,
+        }
         return data
+
+    def activity_text(self, mission: Mission) -> str:
+        activity = self.activity.get(mission.id)
+        return activity.doing if activity is not None else ""
 
     def busy_with_other(self, mission: Mission) -> bool:
         return any(other != mission.id for other in self.live)

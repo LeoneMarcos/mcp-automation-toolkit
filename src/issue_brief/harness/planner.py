@@ -1,6 +1,7 @@
 """Phases 1 and 2: judge whether the scope is closed, then write the plan with estimates."""
 
 import json
+from collections.abc import Callable
 
 from ..domain import StrictModel
 from .config import Settings
@@ -48,13 +49,18 @@ def with_context(text: str, context: str) -> str:
 
 
 async def assess_scope(
-    llm: LLM, mission: Mission, context: str = ""
+    llm: LLM,
+    mission: Mission,
+    context: str = "",
+    on_retry: Callable[[str], None] | None = None,
 ) -> tuple[ScopeAssessment, list[Usage]]:
     messages = [
         ChatMessage(role="system", content=with_context(load_skills()["scope"].body, context)),
         ChatMessage(role="user", content=mission_brief(mission)),
     ]
-    return await structured(llm, messages, ScopeAssessment, effort=mission.effort)
+    return await structured(
+        llm, messages, ScopeAssessment, effort=mission.effort, on_retry=on_retry
+    )
 
 
 def criterion_from(draft: CriterionDraft, number: int, allowed: frozenset[str]) -> Criterion:
@@ -121,6 +127,7 @@ async def make_plan(
     settings: Settings,
     calibration: Calibration,
     context: str = "",
+    on_retry: Callable[[str], None] | None = None,
 ) -> tuple[Plan, list[Usage]]:
     tool_names = ", ".join(str(s["function"]["name"]) for s in GENERAL)  # type: ignore[index]
     system = (
@@ -146,7 +153,9 @@ async def make_plan(
         built.clear()
         built.append(build_plan(draft, mission, settings, calibration, context))
 
-    _, usages = await structured(llm, messages, PlanDraft, effort=mission.effort, check=check)
+    _, usages = await structured(
+        llm, messages, PlanDraft, effort=mission.effort, check=check, on_retry=on_retry
+    )
     return built[0], usages
 
 

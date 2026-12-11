@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -14,6 +15,58 @@ RelPath = Annotated[str, Field(min_length=1, max_length=200)]
 Line = Annotated[str, Field(min_length=1, max_length=300)]
 
 
+# --- Leniency for what small local models write --------------------------------------------------
+# Drafts are model output. A small model (gemma, qwen 4B) often leaves out a field it could not
+# get wrong, such as a task title, or names it differently. Each draft fills those gaps from what
+# the model did write, before validation, instead of failing the whole plan. Anything that cannot
+# be derived (a criterion, an objective) still fails and goes back to the model once with the
+# specific error (llm.structured), so nothing is invented.
+
+
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _lines(value: object, limit: int, width: int) -> list[str]:
+    items = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    return [str(i).strip()[:width] for i in items if str(i).strip()][:limit]
+
+
+def short_title(text: str, words: int = 8, width: int = 80) -> str:
+    """A title from the first clause of a sentence: "Read the open issues so..." -> "Read the
+    open issues"."""
+    first = re.split(
+        r"(?<=[.!?;:])\s|\s(?:so that|so|in order to|para que|para)\s", text, maxsplit=1
+    )[0]
+    picked = " ".join(first.split()[:words]).rstrip(" .,;:!?-")[:width].strip()
+    return (picked[:1].upper() + picked[1:]) if picked else "Task"
+
+
+def _known(
+    cls: type[StrictModel], data: dict[str, object], aliases: dict[str, str]
+) -> dict[str, object]:
+    data = dict(data)
+    for alias, field in aliases.items():
+        if alias in data and field not in data:
+            data[field] = data.pop(alias)
+    return {k: v for k, v in data.items() if k in cls.model_fields}
+
+
+def _count(value: object, default: int, low: int, high: int) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int | float):
+        return max(low, min(high, int(value)))
+    if isinstance(value, str) and re.fullmatch(r"\s*\d+\s*", value):
+        return max(low, min(high, int(value)))
+    return default
+
+
+def _slug(value: object, fallback: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "_", _text(value).lower()).strip("_-")[:32]
+    return slug if slug and slug[0].isalnum() else fallback
+
+
 # --- Phase 1: scope ---------------------------------------------------------------------------
 class Question(StrictModel):
     id: Slug
@@ -21,6 +74,16 @@ class Question(StrictModel):
     options: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
         default_factory=list, max_length=6
     )  # empty means free text
+
+    @model_validator(mode="before")
+    @classmethod
+    def lenient(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        data = _known(cls, data, {"question": "text", "choices": "options", "key": "id"})
+        data["id"] = _slug(data.get("id"), "q")
+        data["options"] = _lines(data.get("options"), 6, 120)
+        return data
 
 
 class ScopeAssessment(StrictModel):
@@ -31,15 +94,66 @@ class ScopeAssessment(StrictModel):
     assumptions: list[Line] = Field(default_factory=list, max_length=6)
     questions: list[Question] = Field(default_factory=list, max_length=4)
 
+    @model_validator(mode="before")
+    @classmethod
+    def lenient(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        data = _known(cls, data, {"scope_closed": "closed", "is_closed": "closed"})
+        if "summary" in data:
+            data["summary"] = _text(data["summary"])[:600]
+        data["assumptions"] = _lines(data.get("assumptions"), 6, 300)
+        questions = data.get("questions")
+        if isinstance(questions, list):
+            questions = questions[:4]
+            for number, item in enumerate(questions, start=1):
+                if isinstance(item, dict) and not _text(item.get("id")):
+                    item["id"] = f"q{number}"
+            data["questions"] = questions
+        return data
+
 
 # --- Phase 2: plan ----------------------------------------------------------------------------
 class TaskDraft(StrictModel):
     title: Annotated[str, Field(min_length=1, max_length=120)]
     objective: Annotated[str, Field(min_length=1, max_length=500)]
-    why: Annotated[str, Field(min_length=1, max_length=300)]
+    why: str = Field(default="", max_length=300)
     subtasks: list[Line] = Field(default_factory=list, max_length=8)
     done_when: list[Line] = Field(min_length=1, max_length=4)
     expected_tool_calls: Annotated[int, Field(ge=0, le=60, strict=True)]
+
+    @model_validator(mode="before")
+    @classmethod
+    def lenient(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        data = _known(
+            cls,
+            data,
+            {
+                "name": "title",
+                "description": "objective",
+                "goal": "objective",
+                "reason": "why",
+                "rationale": "why",
+                "steps": "subtasks",
+                "acceptance_criteria": "done_when",
+                "done": "done_when",
+                "tool_calls": "expected_tool_calls",
+            },
+        )
+        title, objective = _text(data.get("title")), _text(data.get("objective"))
+        if not objective and title:
+            objective = title  # a bare title is still a statement of what to do
+        if not title and objective:
+            title = short_title(objective)
+        data["title"], data["objective"] = title[:120], objective[:500]
+        data["why"] = _text(data.get("why"))[:300]
+        data["subtasks"] = _lines(data.get("subtasks"), 8, 300)
+        done_when = _lines(data.get("done_when"), 4, 300)
+        data["done_when"] = done_when or ([objective[:300]] if objective else [])
+        data["expected_tool_calls"] = _count(data.get("expected_tool_calls"), 4, 0, 60)
+        return data
 
 
 CriterionKind = Literal[
@@ -54,11 +168,52 @@ class CriterionDraft(StrictModel):
     text: str = Field(default="", max_length=300)
     command: str = Field(default="", max_length=300)
 
+    @model_validator(mode="before")
+    @classmethod
+    def lenient(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        data = _known(cls, data, {"type": "kind", "file": "path", "contains": "text"})
+        if not _text(data.get("description")):
+            what = _text(data.get("path")) or _text(data.get("command")) or _text(data.get("text"))
+            if what:
+                data["description"] = f"{_text(data.get('kind')) or 'check'}: {what}"[:300]
+        return data
+
 
 class PlanDraft(StrictModel):
     goal: Annotated[str, Field(min_length=1, max_length=400)]
     tasks: list[TaskDraft] = Field(min_length=1, max_length=12)
     criteria: list[CriterionDraft] = Field(min_length=1, max_length=10)
+
+    @model_validator(mode="before")
+    @classmethod
+    def lenient(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        data = _known(
+            cls,
+            data,
+            {
+                "objective": "goal",
+                "summary": "goal",
+                "steps": "tasks",
+                "completion_criteria": "criteria",
+                "acceptance_criteria": "criteria",
+            },
+        )
+        tasks = data.get("tasks")
+        if not _text(data.get("goal")) and isinstance(tasks, list) and tasks:
+            first = tasks[0] if isinstance(tasks[0], dict) else {}
+            seed = _text(first.get("objective")) or _text(first.get("title"))
+            if seed:
+                data["goal"] = seed[:400]
+        if isinstance(tasks, list):
+            data["tasks"] = tasks[:12]
+        criteria = data.get("criteria")
+        if isinstance(criteria, list):
+            data["criteria"] = criteria[:10]
+        return data
 
 
 class Task(StrictModel):
@@ -243,6 +398,10 @@ class Mission(StrictModel):
     usage: dict[str, float] = Field(default_factory=dict)
     error: str | None = None
     schedule_id: str | None = None
+    # Everything the model spent on this mission, all phases (scope, plan, run, validation).
+    tokens_total: int = 0
+    busy_seconds: float = 0.0
+    model_calls: int = 0
     # Absolute path of this mission's workspace, fixed when it is created. Empty on missions made
     # before the folder was configurable: those live at <home>/missions/<id>/workspace.
     workspace: str = ""
