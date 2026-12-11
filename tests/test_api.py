@@ -8,9 +8,9 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from issue_brief.api import ModelFactory, create_app
+from issue_brief.api import create_app
 from issue_brief.db import seed
-from issue_brief.model import Backend, ChatModel, Message, OllamaModel
+from issue_brief.model import Backend, ChatModel, Message, ModelFactory, OllamaModel
 from issue_brief.store import PostgresSource
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "issues.json"

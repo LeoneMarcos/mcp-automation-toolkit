@@ -3,8 +3,7 @@
 import asyncio
 import logging
 import os
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Literal
 
@@ -14,12 +13,10 @@ from fastapi import FastAPI, HTTPException
 
 from .agent import leaf_errors, triage
 from .domain import Report, StrictModel, load_snapshot
-from .model import Backend, ChatModel, open_model
+from .model import Backend, ModelFactory, open_model
 from .store import DATABASE_ENV, PostgresSource, Source
 
 log = logging.getLogger("issue_brief.api")
-
-ModelFactory = Callable[[Backend], AbstractAsyncContextManager[ChatModel]]
 
 
 class TriageRequest(StrictModel):

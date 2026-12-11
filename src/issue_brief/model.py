@@ -2,8 +2,8 @@
 
 import json
 import os
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
@@ -152,6 +152,7 @@ class OllamaModel:
 
 
 Backend = Literal["offline", "ollama"]
+ModelFactory = Callable[[Backend], AbstractAsyncContextManager[ChatModel]]
 
 
 @asynccontextmanager
