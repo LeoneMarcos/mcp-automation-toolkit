@@ -90,6 +90,7 @@ def test_commands_run_in_the_workspace_with_a_clean_environment(tmp_path: Path) 
     assert str(workspace.root) in output and "do-not-leak" not in output
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs the Unix cat")
 def test_no_shell_means_no_redirects_or_pipes(tmp_path: Path) -> None:
     workspace = make(tmp_path)
     workspace.write("a.txt", "x")

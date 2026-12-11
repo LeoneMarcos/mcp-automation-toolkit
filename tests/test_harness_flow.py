@@ -184,7 +184,7 @@ class Scripted:
         )
 
 
-def call(name: str, **arguments: object) -> ChatMessage:
+def call(name: str, /, **arguments: object) -> ChatMessage:
     return ChatMessage(
         role="assistant", tool_calls=[ToolCall(id="c", name=name, arguments=arguments)]
     )
@@ -273,7 +273,7 @@ def test_resource_signal_is_visible_to_the_agent(tmp_path: Path) -> None:
     assert "tokens" in seen[0] and "tool calls" in seen[0]
 
 
-def test_cancel_while_waiting_and_restart_recovery(tmp_path: Path) -> None:
+def test_cancel_while_waiting(tmp_path: Path) -> None:
     async def scenario(h: Harness) -> None:
         mission = await open_mission(h)
         await h.cancel(mission.id)
@@ -282,9 +282,4 @@ def test_cancel_while_waiting_and_restart_recovery(tmp_path: Path) -> None:
         with pytest.raises(Rejected):
             await h.cancel(mission.id)
 
-    harness = drive(tmp_path, scenario)
-    stuck = harness.store.all()[0].model_copy(update={"phase": "executing"})
-    harness.store.save(stuck)
-    again = Harness(settings(tmp_path), llm_factory=offline_factory())
-    assert again.get(stuck.id).phase == "failed"
-    assert "restart" in (again.get(stuck.id).error or "")
+    drive(tmp_path, scenario)

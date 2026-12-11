@@ -1,6 +1,7 @@
 """The executor's tools. General ones first; the MCP issue tools are read-only and allowlisted."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import perf_counter
 
@@ -8,6 +9,7 @@ from mcp import Client
 
 from ..domain import Issue
 from .llm import ToolCall
+from .memory import Memory, NoteError
 from .skills import load_skills
 from .workspace import Workspace, WorkspaceError
 
@@ -46,6 +48,23 @@ GENERAL: list[dict[str, object]] = [
     ),
     function("load_skill", "Read a skill note by name.", {"name": STRING}, ["name"]),
 ]
+MEMORY: list[dict[str, object]] = [
+    function(
+        "read_memory",
+        "Read a note from memory by name (see the memory index), or 'reported' for what was "
+        "already sent to the person.",
+        {"name": STRING},
+        ["name"],
+    ),
+    function(
+        "save_note",
+        "Save a short note for future runs. Keep only what cannot be looked up again; for "
+        "anything that lives in another system or a workspace file, save where to find it "
+        "instead of copying it.",
+        {"name": STRING, "text": STRING},
+        ["name", "text"],
+    ),
+]
 
 
 @dataclass
@@ -62,6 +81,8 @@ class Toolbox:
     inspected: dict[int, Issue] = field(default_factory=dict)
     mcp_names: set[str] = field(default_factory=set)
     commands_enabled: bool = True
+    memory: Memory | None = None
+    on_memory_change: Callable[[], None] | None = None
 
     async def attach(self, session: Client) -> None:
         self.session = session
@@ -82,7 +103,7 @@ class Toolbox:
 
     def schemas(self) -> list[dict[str, object]]:
         general = [s for s in GENERAL if self.commands_enabled or "run_command" not in str(s)]
-        return [*general, *self.mcp_schemas]
+        return [*general, *(MEMORY if self.memory else []), *self.mcp_schemas]
 
     async def call(self, call: ToolCall) -> ToolResult:
         started = perf_counter()
@@ -91,7 +112,7 @@ class Toolbox:
                 raise WorkspaceError("Tool arguments were not valid JSON; send an object.")
             text = await self.dispatch(call.name, call.arguments)
             ok = True
-        except WorkspaceError as error:
+        except (WorkspaceError, NoteError) as error:
             text, ok = f"Error: {error}", False
         except Exception as error:  # a tool failure goes back to the model, never crashes a run
             text, ok = f"Error: {type(error).__name__}: {str(error)[:200]}", False
@@ -116,6 +137,13 @@ class Toolbox:
         if name == "run_command" and self.commands_enabled:
             code, output = await self.workspace.run(text("command"))
             return f"exit code {code}\n{output}"
+        if name == "read_memory" and self.memory is not None:
+            return self.memory.read_note(text("name"))
+        if name == "save_note" and self.memory is not None:
+            result = self.memory.write_note(text("name"), text("text"))
+            if self.on_memory_change is not None:
+                self.on_memory_change()
+            return result
         if name == "load_skill":
             skill = load_skills().get(text("name"))
             if skill is None:
