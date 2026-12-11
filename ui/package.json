@@ -1,0 +1,14 @@
+{
+  "name": "issue-brief-harness-ui",
+  "private": true,
+  "description": "Build-time only: compiles the harness UI's Tailwind CSS into a static file that is committed. Nothing here runs when the harness runs.",
+  "scripts": {
+    "build": "node make-icons.mjs && tailwindcss -i ./input.css -o ../src/issue_brief/harness/static/app.css --minify"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "@tailwindcss/cli": "4.1.17",
+    "lucide-static": "0.552.0",
+    "tailwindcss": "4.1.17"
+  }
+}

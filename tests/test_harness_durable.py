@@ -237,3 +237,26 @@ def test_outbox_dedupes_and_feeds_delivered_messages(backend) -> None:  # type: 
         await state.close()
 
     run(scenario())
+
+
+def test_cancelling_a_call_never_leaves_a_transaction_running_under_the_next_one(
+    tmp_path: Path,
+) -> None:
+    """Cancelling `await to_thread(...)` frees the lock while the thread still holds its
+    transaction. The next call must wait for it instead of opening a second one."""
+    import asyncio
+    import time
+
+    from issue_brief.harness.durable import Db
+
+    async def scenario() -> None:
+        db = Db("sqlite", tmp_path / "cancel.db")
+        slow = asyncio.create_task(db.run(lambda cx: time.sleep(0.4)))
+        await asyncio.sleep(0.1)  # the thread is now inside BEGIN ... COMMIT
+        slow.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await slow
+        assert await db.run(lambda cx: cx.q("SELECT 1 AS one")) == [{"one": 1}]
+        await db.close()
+
+    asyncio.run(scenario())

@@ -107,7 +107,16 @@ class Db:
 
     async def run(self, fn: Callable[[Cx], T]) -> T:
         async with self.lock:
-            return await asyncio.to_thread(self.transact, fn)
+            work = asyncio.ensure_future(asyncio.to_thread(self.transact, fn))
+            try:
+                return await asyncio.shield(work)
+            except asyncio.CancelledError:
+                # A thread cannot be cancelled. Keep the lock until its transaction ends, or the
+                # next caller would open a second one on the same connection.
+                await asyncio.wait({work})
+                if not work.cancelled():
+                    work.exception()  # already handled by the caller's cancellation; mark retrieved
+                raise
 
     async def close(self) -> None:
         async with self.lock:

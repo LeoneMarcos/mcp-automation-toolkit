@@ -126,7 +126,7 @@ retentativas limitadas. Backends 100% locais: Ollama (Qwen), LM Studio ou o modo
 uv run --locked issue-brief-harness     # UI em http://127.0.0.1:8000/
 ```
 
-A camada always-on (inbox durável, timers/agendamentos, memória em arquivos, aprovação como chamada adiada e avisos quietos) funciona com SQLite por padrão (sem Docker) ou PostgreSQL. Como rodar com Ollama/LM Studio, no Windows, a missão de exemplo, as regras de design e os limites da fronteira
+A UI é local, sem build em tempo de execução nem CDN (Tailwind compilado e versionado), e permite ver e escolher a pasta onde cada missão guarda seus arquivos. A camada always-on (inbox durável, timers/agendamentos, memória em arquivos, aprovação como chamada adiada e avisos quietos) funciona com SQLite por padrão (sem Docker) ou PostgreSQL. Como rodar com Ollama/LM Studio, no Windows, a missão de exemplo, as regras de design e os limites da fronteira
 de isolamento estão em [docs/harness.md](docs/harness.md).
 
 ## Arquitetura
