@@ -1,0 +1,211 @@
+"""Local web UI and JSON API for the harness. Loopback only; same FastAPI stack as triage."""
+
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+from importlib import resources
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+
+import uvicorn
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse
+from pydantic import Field
+
+from ..api import create_app, source_from_env
+from ..domain import StrictModel
+from .config import Backend, Effort, Settings
+from .llm import BackendError, installed_models
+from .mission import Harness, Rejected
+from .store import MISSION_ID
+from .workspace import Workspace, WorkspaceError
+
+log = logging.getLogger("issue_brief.harness.api")
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+class NewMission(StrictModel):
+    mission: Annotated[str, Field(min_length=1, max_length=4000)]
+    backend: Backend | None = None
+    model: Annotated[str, Field(max_length=100)] = ""
+    effort: Effort | None = None
+
+
+class Answers(StrictModel):
+    answers: dict[str, Annotated[str, Field(max_length=500)]]
+
+
+class Approval(StrictModel):
+    call_id: Annotated[str, Field(max_length=40)]
+    plan_hash: Annotated[str, Field(max_length=40)]
+
+
+class Revision(StrictModel):
+    feedback: Annotated[str, Field(max_length=500)]
+
+
+def mission_id(value: str) -> str:
+    if not MISSION_ID.match(value):
+        raise HTTPException(404, "Unknown mission.")
+    return value
+
+
+def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
+    """Attach the harness routes. Writes need the page's token; every request needs a local Host."""
+
+    async def local_only(request: Request) -> None:
+        # Refusing foreign Host headers blocks DNS-rebinding pages from reaching this server.
+        host = urlsplit("//" + request.headers.get("host", "")).hostname
+        if host not in LOCAL_HOSTS:
+            raise HTTPException(403, "Local access only.")
+
+    async def writer(request: Request) -> None:
+        await local_only(request)
+        supplied = request.headers.get("x-harness-token", "")
+        if not secrets.compare_digest(supplied, token):
+            raise HTTPException(403, "Missing or wrong token.")
+        origin = request.headers.get("origin")
+        if origin is not None and origin != f"{request.url.scheme}://{request.headers.get('host')}":
+            raise HTTPException(403, "Cross-origin request refused.")
+
+    read, write = [Depends(local_only)], [Depends(writer)]
+
+    def guarded(error: Rejected) -> HTTPException:
+        return HTTPException(error.status, str(error))
+
+    @app.get("/", response_class=HTMLResponse, dependencies=read)
+    @app.get("/ui", response_class=HTMLResponse, dependencies=read)
+    async def index() -> HTMLResponse:
+        page = resources.files(__package__).joinpath("static/index.html").read_text("utf-8")
+        return HTMLResponse(
+            page.replace("__HARNESS_TOKEN__", token), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.get("/harness/config", dependencies=read)
+    async def config() -> dict[str, object]:
+        s = harness.settings
+        return {
+            "backend": s.backend,
+            "effort": s.effort,
+            "backends": ["offline", "ollama", "lmstudio"],
+            "ollama_model": s.ollama_model,
+            "lmstudio_model": s.lmstudio_model,
+            "commands": list(s.allowed_commands),
+            "issues": s.issues is not None,
+        }
+
+    @app.get("/harness/models/{backend}", dependencies=read)
+    async def models(backend: Backend) -> dict[str, object]:
+        try:
+            return {"models": await installed_models(harness.settings, backend)}
+        except (BackendError, ValueError) as error:
+            return {"models": [], "error": str(error)}
+
+    @app.get("/harness/missions", dependencies=read)
+    async def missions() -> list[dict[str, object]]:
+        return [
+            {"id": m.id, "text": m.text[:120], "phase": m.phase, "created_at": m.created_at}
+            for m in reversed(harness.store.all())
+        ]
+
+    @app.post("/harness/missions", dependencies=write, status_code=201)
+    async def create(body: NewMission) -> dict[str, object]:
+        try:
+            mission = await harness.create(body.mission, body.backend, body.model, body.effort)
+        except Rejected as error:
+            raise guarded(error) from None
+        return harness.view(mission)
+
+    @app.get("/harness/missions/{mid}", dependencies=read)
+    async def show(mid: str) -> dict[str, object]:
+        try:
+            return harness.view(harness.get(mission_id(mid)))
+        except Rejected as error:
+            raise guarded(error) from None
+
+    @app.get("/harness/missions/{mid}/events", dependencies=read)
+    async def events(mid: str, after: int = 0) -> dict[str, object]:
+        mission_id(mid)
+        items = harness.store.events(mid, after)
+        return {
+            "events": [e.model_dump(mode="json") for e in items],
+            "next": items[-1].n if items else after,
+        }
+
+    async def act(coro: object) -> dict[str, str]:
+        try:
+            await coro  # type: ignore[misc]
+        except Rejected as error:
+            raise guarded(error) from None
+        return {"status": "accepted"}
+
+    @app.post("/harness/missions/{mid}/answers", dependencies=write, status_code=202)
+    async def answers(mid: str, body: Answers) -> dict[str, str]:
+        return await act(harness.answer(mission_id(mid), body.answers))
+
+    @app.post("/harness/missions/{mid}/approve", dependencies=write, status_code=202)
+    async def approve(mid: str, body: Approval) -> dict[str, str]:
+        return await act(harness.approve(mission_id(mid), body.call_id, body.plan_hash))
+
+    @app.post("/harness/missions/{mid}/revise", dependencies=write, status_code=202)
+    async def revise(mid: str, body: Revision) -> dict[str, str]:
+        return await act(harness.revise(mission_id(mid), body.feedback))
+
+    @app.post("/harness/missions/{mid}/cancel", dependencies=write, status_code=202)
+    async def cancel(mid: str) -> dict[str, str]:
+        return await act(harness.cancel(mission_id(mid)))
+
+    def workspace_of(mid: str) -> Workspace:
+        mission_id(mid)
+        harness.get(mid)
+        return Workspace(harness.store.workspace_path(mid))
+
+    @app.get("/harness/missions/{mid}/files", dependencies=read)
+    async def files(mid: str) -> dict[str, object]:
+        try:
+            return {"files": [n for n in workspace_of(mid).listing() if not n.endswith("/")]}
+        except Rejected as error:
+            raise guarded(error) from None
+
+    @app.get("/harness/missions/{mid}/files/{path:path}", dependencies=read)
+    async def file(mid: str, path: str) -> PlainTextResponse:
+        try:
+            return PlainTextResponse(workspace_of(mid).read(path))
+        except Rejected as error:
+            raise guarded(error) from None
+        except WorkspaceError as error:
+            raise HTTPException(404, str(error)) from None
+
+    return app
+
+
+def create_harness_app(harness: Harness, token: str, source: Path | None = None) -> FastAPI:
+    """The existing triage API plus the harness, in one local FastAPI app."""
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
+        async with harness.running():
+            yield
+
+    app = create_app(source if source is not None else source_from_env())
+    app.router.lifespan_context = lifespan
+    return add_harness(app, harness, token)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    load_dotenv(Path.cwd() / ".env")
+    settings = Settings.from_env()
+    harness = Harness(settings)
+    app = create_harness_app(harness, secrets.token_urlsafe(24), settings.issues)
+    host = os.environ.get("ISSUE_BRIEF_HOST", "127.0.0.1")
+    port = int(os.environ.get("ISSUE_BRIEF_PORT", "8000"))
+    print(f"Harness UI: http://{host}:{port}/  (backend: {settings.backend}; stop with Ctrl+C)")
+    uvicorn.run(app, host=host, port=port)
+
+
+if __name__ == "__main__":
+    main()

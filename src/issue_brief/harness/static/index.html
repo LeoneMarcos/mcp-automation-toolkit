@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini harness</title>
+<style>
+  :root { --fg:#1d2330; --muted:#667085; --line:#d9dee7; --bg:#f6f7f9; --card:#fff; --accent:#2f5bea;
+          --ok:#13795b; --bad:#b42318; --warn:#9a6700; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6e9ef; --muted:#9aa3b2; --line:#2c3342;
+          --bg:#12151c; --card:#1a1f2a; --accent:#7b9bff; --ok:#45c49a; --bad:#ff8a80; --warn:#e0b24a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width:880px; margin:0 auto; padding:20px 16px 80px; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:16px; margin:0 0 8px; }
+  .sub { color:var(--muted); margin:0 0 16px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin:14px 0; }
+  textarea,input,select { width:100%; font:inherit; color:inherit; background:transparent;
+          border:1px solid var(--line); border-radius:8px; padding:8px; }
+  textarea { min-height:96px; resize:vertical; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; } .row > * { flex:1 1 150px; }
+  label.small { font-size:12px; color:var(--muted); display:block; margin-bottom:2px; }
+  button { font:inherit; border:1px solid var(--accent); background:var(--accent); color:#fff;
+          border-radius:8px; padding:8px 16px; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); } button:disabled { opacity:.5; cursor:default; }
+  .bar { display:flex; gap:10px; margin-top:12px; align-items:center; flex-wrap:wrap; }
+  .q { margin:12px 0; } .opt { display:block; padding:4px 0; } .opt input { width:auto; margin-right:8px; }
+  .task { border-top:1px solid var(--line); padding:10px 0; } .task:first-child { border-top:0; }
+  .muted { color:var(--muted); } .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  table { border-collapse:collapse; width:100%; } td,th { text-align:left; padding:4px 8px 4px 0; vertical-align:top; }
+  .pill { display:inline-block; border:1px solid var(--line); border-radius:99px; padding:0 10px; font-size:12px; }
+  .meters { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; }
+  .meter b { display:block; font-size:18px; } progress { width:100%; height:6px; }
+  #log { max-height:260px; overflow:auto; font:12px/1.5 ui-monospace,monospace; background:var(--bg);
+          border-radius:8px; padding:8px; white-space:pre-wrap; }
+  pre.file { max-height:300px; overflow:auto; background:var(--bg); padding:8px; border-radius:8px; white-space:pre-wrap; }
+  .hidden { display:none; } .err { color:var(--bad); margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mini harness local</h1>
+  <p class="sub">Escopo → plano → <b>sua aprovação</b> → execução numa pasta isolada → validação final. Tudo roda nesta máquina.</p>
+
+  <section id="start">
+    <h2>Missão</h2>
+    <textarea id="mission" placeholder="Descreva o que você quer que o agente faça…"></textarea>
+    <div class="row" style="margin-top:10px">
+      <div><label class="small" for="backend">Modelo local</label><select id="backend"></select></div>
+      <div><label class="small" for="model">Nome do modelo (vazio = padrão da configuração)</label>
+           <input id="model" list="models" placeholder="ex.: qwen3:4b"><datalist id="models"></datalist></div>
+      <div><label class="small" for="effort">Esforço de raciocínio</label>
+           <select id="effort"><option>low</option><option selected>medium</option><option>high</option></select></div>
+    </div>
+    <div class="bar"><button id="go">Iniciar missão</button><span id="backendNote" class="muted"></span></div>
+    <div id="startErr" class="err"></div>
+  </section>
+
+  <section id="status" class="hidden"><div class="bar"><b id="phase"></b><span id="mid" class="muted"></span>
+    <button class="ghost" id="cancel">Cancelar</button><button class="ghost" id="again">Nova missão</button></div>
+    <div id="error" class="err"></div></section>
+
+  <section id="clarify" class="hidden"><h2>Perguntas de esclarecimento</h2><div id="questions"></div>
+    <div class="bar"><button id="sendAnswers">Enviar respostas</button></div><div id="clarErr" class="err"></div></section>
+
+  <section id="planBox" class="hidden"><h2>Plano</h2><p id="goal"></p><div id="assumptions" class="muted"></div>
+    <div id="tasks"></div>
+    <h2 style="margin-top:14px">Critérios de conclusão (conferidos uma vez, no final)</h2><div id="criteria"></div>
+    <h2 style="margin-top:14px">Estimativas do sistema</h2><table id="estimates"></table>
+    <div id="approveBar" class="hidden">
+      <div class="bar"><button id="approve">Aprovar e executar</button></div>
+      <label class="small" for="feedback" style="margin-top:10px">Ou peça mudanças no plano</label>
+      <input id="feedback" placeholder="ex.: junte as tarefas 2 e 3"><div class="bar"><button class="ghost" id="revise">Pedir novo plano</button></div>
+    </div><div id="planErr" class="err"></div></section>
+
+  <section id="run" class="hidden"><h2>Execução</h2>
+    <div class="meters" id="meters"></div>
+    <div id="log" style="margin-top:10px"></div></section>
+
+  <section id="result" class="hidden"><h2>Validação final</h2><div id="validation"></div>
+    <h2 style="margin-top:14px">Arquivos do workspace</h2><div id="files"></div><pre id="fileView" class="file hidden"></pre></section>
+</main>
+<script>
+const TOKEN = "__HARNESS_TOKEN__";
+const $ = id => document.getElementById(id);
+let mid = null, after = 0, timer = null, lastKey = "";
+
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+async function api(path, method = "GET", body) {
+  const r = await fetch("/harness" + path, { method, headers: { "content-type": "application/json", "x-harness-token": TOKEN },
+                                             body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text(); let data = {}; try { data = JSON.parse(text); } catch { data = text; }
+  if (!r.ok) throw new Error((data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : r.statusText);
+  return data;
+}
+const fmt = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + "m" + String(s % 60).padStart(2, "0") + "s"; };
+const LABEL = { scoping:"Avaliando o escopo…", clarifying:"Aguardando suas respostas", planning:"Gerando o plano…",
+  awaiting_approval:"Aguardando sua aprovação", executing:"Executando", validating:"Validando o resultado",
+  done:"Concluída", failed:"Falhou", cancelled:"Cancelada" };
+
+async function init() {
+  const cfg = await api("/config");
+  for (const b of cfg.backends) $("backend").append(new Option(b, b, false, b === cfg.backend));
+  $("effort").value = cfg.effort;
+  $("backend").onchange = loadModels; await loadModels();
+  const open = new URLSearchParams(location.search).get("mission");
+  if (open) { mid = open; poll(); }
+}
+async function loadModels() {
+  const b = $("backend").value; clear($("models")); $("backendNote").textContent = "";
+  try { const r = await api("/models/" + b);
+    for (const m of r.models) $("models").append(new Option(m));
+    $("backendNote").textContent = r.error ? r.error : r.models.length + " modelo(s) disponível(is)";
+  } catch (e) { $("backendNote").textContent = e.message; }
+}
+$("go").onclick = async () => {
+  $("startErr").textContent = "";
+  try { const m = await api("/missions", "POST", { mission: $("mission").value, backend: $("backend").value,
+        model: $("model").value, effort: $("effort").value });
+    mid = m.id; after = 0; lastKey = ""; clear($("log")); history.replaceState(null, "", "?mission=" + mid); poll();
+  } catch (e) { $("startErr").textContent = e.message; }
+};
+$("again").onclick = () => { clearTimeout(timer); mid = null; history.replaceState(null, "", "/"); location.reload(); };
+$("cancel").onclick = () => api("/missions/" + mid + "/cancel", "POST").catch(e => $("error").textContent = e.message);
+$("sendAnswers").onclick = async () => {
+  const answers = {}; $("clarErr").textContent = "";
+  for (const q of document.querySelectorAll(".q")) {
+    const pick = q.querySelector("input[type=radio]:checked"), other = q.querySelector("input[type=text]");
+    answers[q.dataset.id] = (pick && pick.value !== "__other__") ? pick.value : other.value;
+  }
+  try { await api("/missions/" + mid + "/answers", "POST", { answers }); poll(); } catch (e) { $("clarErr").textContent = e.message; }
+};
+$("approve").onclick = async () => {
+  $("planErr").textContent = "";
+  try { await api("/missions/" + mid + "/approve", "POST", { call_id: window.pending.id, plan_hash: window.pending.plan_hash }); poll(); }
+  catch (e) { $("planErr").textContent = e.message; }
+};
+$("revise").onclick = async () => {
+  $("planErr").textContent = "";
+  try { await api("/missions/" + mid + "/revise", "POST", { feedback: $("feedback").value }); $("feedback").value = ""; poll(); }
+  catch (e) { $("planErr").textContent = e.message; }
+};
+
+function renderQuestions(m) {
+  const key = "q" + m.clarification_rounds; if (key === lastKey) return; lastKey = key;
+  const box = $("questions"); clear(box);
+  for (const q of m.questions) {
+    const div = el("div", undefined, "q"); div.dataset.id = q.id; div.append(el("b", q.text));
+    for (const o of q.options) { const l = el("label", undefined, "opt"); const r = el("input"); r.type = "radio"; r.name = q.id; r.value = o;
+      l.append(r, document.createTextNode(o)); div.append(l); }
+    if (q.options.length) { const l = el("label", undefined, "opt"); const r = el("input"); r.type = "radio"; r.name = q.id; r.value = "__other__";
+      l.append(r, document.createTextNode("Outra resposta:")); div.append(l); }
+    const t = el("input"); t.type = "text"; t.placeholder = q.options.length ? "Se escolheu “Outra resposta”" : "Sua resposta";
+    t.oninput = () => { const r = div.querySelector("input[value=__other__]"); if (r) r.checked = true; };
+    div.append(t); box.append(div);
+  }
+}
+function renderPlan(m) {
+  const p = m.plan; const key = "p" + m.plan_hash; if (key === lastKey + "") return;
+  $("goal").textContent = p.goal; $("assumptions").textContent = p.assumptions.length ? "Premissas: " + p.assumptions.join(" · ") : "";
+  const tasks = $("tasks"); clear(tasks);
+  p.tasks.forEach((t, i) => { const d = el("div", undefined, "task"); const est = p.estimates.per_task.find(x => x.task_id === t.id);
+    d.append(el("b", t.id + ". " + t.title), el("span", "  ~" + fmt(est.seconds) + " · " + est.tokens.toLocaleString() + " tokens", "muted"),
+      el("div", t.objective), el("div", "Por quê: " + t.why, "muted"));
+    if (t.subtasks.length) { const ul = el("ul"); t.subtasks.forEach(s => ul.append(el("li", s))); d.append(ul); }
+    d.append(el("div", "Pronta quando: " + t.done_when.join("; "), "muted")); tasks.append(d); });
+  const crit = $("criteria"); clear(crit);
+  const ul = el("ul"); p.criteria.forEach(c => ul.append(el("li", "[" + c.kind + "] " + c.description + (c.path ? " — " + c.path : "")))); crit.append(ul);
+  const e = p.estimates, l = p.limits, tb = $("estimates"); clear(tb);
+  const rows = [["Tarefas", e.task_count], ["Tempo estimado", fmt(e.seconds)], ["Tokens esperados", e.tokens.toLocaleString()],
+    ["Velocidade usada", e.tokens_per_second + " tok/s (" + (e.basis === "measured" ? "medida nesta máquina" : "valor padrão") + ")"],
+    ["Limites duros (só para segurança)", fmt(l.seconds) + " · " + l.tokens.toLocaleString() + " tokens · " + l.tool_calls + " chamadas"]];
+  for (const [k, v] of rows) { const tr = el("tr"); tr.append(el("th", k), el("td", String(v))); tb.append(tr); }
+}
+function renderMeters(m) {
+  const box = $("meters"), u = m.meter || {}, p = m.plan; if (!p) return; clear(box);
+  const items = [["Tempo", fmt(u.seconds || 0), "estimado " + fmt(p.estimates.seconds), (u.seconds || 0), p.limits.seconds],
+    ["Tokens", Math.round(u.tokens || 0).toLocaleString(), "estimados " + p.estimates.tokens.toLocaleString(), (u.tokens || 0), p.limits.tokens],
+    ["Chamadas de ferramenta", String(u.tool_calls || 0), "limite " + p.limits.tool_calls, (u.tool_calls || 0), p.limits.tool_calls]];
+  for (const [name, val, sub, cur, max] of items) { const d = el("div", undefined, "meter"); const pr = el("progress"); pr.max = max; pr.value = cur;
+    d.append(el("span", name, "muted"), el("b", val), el("span", sub, "muted"), pr); box.append(d); }
+}
+function renderValidation(m) {
+  const box = $("validation"); clear(box);
+  m.validations.forEach(v => { const h = el("div", "Tentativa " + v.attempt + ": " + (v.passed ? "aprovada" : "reprovada"), v.passed ? "ok" : "bad"); box.append(h);
+    const ul = el("ul"); v.results.forEach(r => ul.append(el("li", (r.passed ? "✔ " : "✘ ") + r.description + " — " + r.detail, r.passed ? "ok" : "bad"))); box.append(ul); });
+}
+async function renderFiles() {
+  const box = $("files"); clear(box); const r = await api("/missions/" + mid + "/files");
+  if (!r.files.length) { box.textContent = "(vazio)"; return; }
+  for (const f of r.files) { const b = el("button", f, "ghost"); b.style.margin = "0 6px 6px 0";
+    b.onclick = async () => { const v = $("fileView"); v.classList.remove("hidden"); v.textContent = await api("/missions/" + mid + "/files/" + f); }; box.append(b); }
+}
+function logLine(e) {
+  const d = e.data;
+  if (e.kind === "phase") return "• " + (LABEL[d.phase] || d.phase);
+  if (e.kind === "task_start") return "▶ tarefa " + d.task + ": " + d.title;
+  if (e.kind === "tool") return "  " + (d.ok ? "·" : "✘") + " " + d.name + " " + JSON.stringify(d.args) + " (" + d.ms + " ms)";
+  if (e.kind === "task_end") return "■ " + (d.task ? "tarefa " + d.task : "correção") + ": " + d.summary + (d.stopped ? " [parou: " + d.stopped + "]" : "");
+  if (e.kind === "validation") return "✔ validação (tentativa " + d.attempt + "): " + (d.passed ? "aprovada" : "reprovada");
+  if (e.kind === "error") return "✘ " + d.message;
+  return e.kind;
+}
+async function poll() {
+  clearTimeout(timer); if (!mid) return;
+  let m; try { m = await api("/missions/" + mid); } catch (e) { $("startErr").textContent = e.message; return; }
+  const ev = await api("/missions/" + mid + "/events?after=" + after); after = ev.next;
+  for (const e of ev.events) { $("log").append(document.createTextNode(logLine(e) + "\n")); } $("log").scrollTop = 1e9;
+  $("start").classList.add("hidden"); $("status").classList.remove("hidden");
+  $("phase").textContent = LABEL[m.phase] + (m.queued ? " (na fila: outra missão está em execução)" : ""); $("mid").textContent = m.id;
+  $("error").textContent = m.error || ""; const done = ["done", "failed", "cancelled"].includes(m.phase);
+  $("cancel").classList.toggle("hidden", done); $("again").classList.toggle("hidden", !done);
+  $("clarify").classList.toggle("hidden", m.phase !== "clarifying"); if (m.phase === "clarifying") renderQuestions(m);
+  const showPlan = !!m.plan && m.phase !== "planning"; $("planBox").classList.toggle("hidden", !showPlan);
+  if (showPlan) { renderPlan(m); window.pending = m.pending; $("approveBar").classList.toggle("hidden", m.phase !== "awaiting_approval"); }
+  const running = ["executing", "validating"].includes(m.phase) || done && m.validations.length;
+  $("run").classList.toggle("hidden", !(running || m.meter && m.meter.rounds)); if (m.plan) renderMeters(m);
+  $("result").classList.toggle("hidden", !m.validations.length);
+  if (m.validations.length) { renderValidation(m); if (done) renderFiles(); }
+  if (!done) timer = setTimeout(poll, 1000);
+}
+init();
+</script>
+</body>
+</html>

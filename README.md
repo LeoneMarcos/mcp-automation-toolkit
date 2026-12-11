@@ -115,6 +115,20 @@ uv run --offline --locked issue-brief examples/issues.json --trace ./issue-brief
 
 O registro preserva apenas os argumentos estruturados permitidos (estado e ID) e resultados resumidos (contagem ou ID). Texto livre, payload completo, nomes de ferramentas desconhecidas e detalhes brutos de erros ficam de fora. Motivos como `unpublished_tool`, `mcp_rejected` e `call_limit` permitem separar falhas de autorização, de execução e de orçamento. Mesmo assim, revise o arquivo antes de compartilhá-lo: IDs e contagens podem ser internos. Sem `--trace`, nenhum arquivo de observabilidade é criado.
 
+## Mini harness agêntico local (missões)
+
+Uma missão em quatro tempos: **escopo** (perguntas clicáveis se estiver aberto) → **plano** com
+tarefas, critérios de conclusão e estimativas de tempo/tokens → **sua aprovação** → **execução** por
+um agente único numa pasta isolada, com ferramentas MCP e gerais → **validação única no final**, com
+retentativas limitadas. Backends 100% locais: Ollama (Qwen), LM Studio ou o modo offline.
+
+```bash
+uv run --locked issue-brief-harness     # UI em http://127.0.0.1:8000/
+```
+
+Como rodar com Ollama/LM Studio, a missão de exemplo, as regras de design e os limites da fronteira
+de isolamento estão em [docs/harness.md](docs/harness.md).
+
 ## Arquitetura
 
 ```text
@@ -133,7 +147,7 @@ API ─┘    │
 
 ## Execução restrita e somente leitura
 
-Isto **não é um sandbox do sistema operacional**. O cliente inicia apenas o subprocesso MCP da própria aplicação por stdio; não tem ferramenta de shell e não executa comandos vindos do modelo. As duas ferramentas leem o snapshot, sem alterar arquivos de entrada nem o GitHub. O trace é uma saída local opcional, em caminho indicado pela pessoa. Com Ollama, o cliente HTTP aceita só loopback e não usa proxy nem segue redirecionamentos. O processo ainda roda com as permissões do usuário local.
+Isto **não é um sandbox do sistema operacional**. No agente de triagem, o cliente inicia apenas o subprocesso MCP da própria aplicação por stdio; não tem ferramenta de shell e não executa comandos vindos do modelo. (O mini harness, mais abaixo, é outro agente: tem `run_command` restrito ao workspace, com os limites descritos em [docs/harness.md](docs/harness.md).) As duas ferramentas leem o snapshot, sem alterar arquivos de entrada nem o GitHub. O trace é uma saída local opcional, em caminho indicado pela pessoa. Com Ollama, o cliente HTTP aceita só loopback e não usa proxy nem segue redirecionamentos. O processo ainda roda com as permissões do usuário local.
 
 O texto de uma issue é tratado como dado não confiável. O agente permite apenas duas ferramentas de leitura, com até quatro rodadas e dez chamadas. Validar a citação prova que ela está no relato, não que o relato seja verdadeiro ou que a prioridade esteja correta. O relatório é para revisão humana.
 
@@ -148,6 +162,7 @@ O texto de uma issue é tratado como dado não confiável. O agente permite apen
 | `src/issue_brief/store.py` · `db.py` · `schema.sql` | Fontes de dados somente leitura (JSON e PostgreSQL), esquema e seed |
 | `src/issue_brief/api.py` | API FastAPI sobre o mesmo agente |
 | `src/issue_brief/evals.py` · `evals/golden.json` | Runner de evals, métricas e dataset dourado |
+| `src/issue_brief/harness/` | Mini harness de missões (UI local, backends locais); veja [docs/harness.md](docs/harness.md) |
 | `Dockerfile` · `docker-compose.yml` | Banco, seed e API em contêineres |
 | `src/issue_brief/cli.py` | Entrada e saída da demo |
 | `src/issue_brief/trace.py` | Registro JSONL local e filtragem dos dados |

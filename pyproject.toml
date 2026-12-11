@@ -18,6 +18,7 @@ issue-brief = "issue_brief.cli:main"
 issue-brief-api = "issue_brief.api:main"
 issue-brief-db = "issue_brief.db:main"
 issue-brief-eval = "issue_brief.evals:main"
+issue-brief-harness = "issue_brief.harness.api:main"
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.12,<1", "mypy>=1.16,<3"]
