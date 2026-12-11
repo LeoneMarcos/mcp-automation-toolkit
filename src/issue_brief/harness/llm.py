@@ -1,0 +1,413 @@
+"""Local chat backends: Ollama, LM Studio (OpenAI-compatible) and a deterministic offline model.
+
+Every backend is loopback-only: no proxy, no redirects, no cloud model names.
+"""
+
+import json
+import re
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from time import perf_counter
+from typing import Literal, Protocol, TypeVar
+from urllib.parse import urlsplit
+
+import httpx
+from pydantic import BaseModel, Field, ValidationError
+
+from .config import Effort, Settings
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+class ToolCall(BaseModel):
+    id: str
+    name: str
+    arguments: dict[str, object]
+
+
+class ChatMessage(BaseModel):
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str = ""
+    tool_calls: list[ToolCall] = Field(default_factory=list)
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+class Usage(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    seconds: float = 0.0
+
+
+class Reply(BaseModel):
+    message: ChatMessage
+    usage: Usage
+
+
+class BackendError(Exception):
+    """A readable message about the local model server, safe to show in the UI."""
+
+
+class LLM(Protocol):
+    backend: str
+    model: str
+
+    async def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        schema: type[BaseModel] | None = None,
+        effort: Effort = "medium",
+    ) -> Reply: ...
+
+
+def loopback_origin(url: str, label: str) -> str:
+    base = urlsplit(url)
+    if (
+        base.scheme != "http"
+        or base.hostname not in LOOPBACK
+        or base.username is not None
+        or base.password is not None
+        or base.path not in {"", "/"}
+        or base.query
+        or base.fragment
+    ):
+        raise ValueError(f"{label} must be an HTTP loopback origin (127.0.0.1, [::1], localhost).")
+    return url.rstrip("/")
+
+
+def strip_thinking(text: str) -> str:
+    return THINK.sub("", text).strip()
+
+
+def inline_schema(model: type[BaseModel]) -> dict[str, object]:
+    """JSON schema with $ref resolved, which both local servers' grammar builders accept."""
+    schema = model.model_json_schema()
+    defs = schema.pop("$defs", {})
+
+    def walk(node: object) -> object:
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return walk(defs[node["$ref"].rsplit("/", 1)[-1]])
+            return {k: walk(v) for k, v in node.items() if k != "title"}
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        return node
+
+    result = walk(schema)
+    assert isinstance(result, dict)
+    return result
+
+
+def parse_arguments(raw: object) -> dict[str, object]:
+    if isinstance(raw, dict):
+        return {str(k): v for k, v in raw.items()}
+    if isinstance(raw, str):
+        try:
+            value = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            return {"__invalid_json__": raw[:200]}
+        if isinstance(value, dict):
+            return {str(k): v for k, v in value.items()}
+    return {"__invalid_json__": str(raw)[:200]}
+
+
+class OllamaLLM:
+    backend = "ollama"
+
+    def __init__(
+        self, client: httpx.AsyncClient, url: str, model: str, *, num_ctx: int = 16384
+    ) -> None:
+        self.endpoint = loopback_origin(url, "OLLAMA_URL") + "/api/chat"
+        if not model.strip() or model.lower().endswith("-cloud") or ":cloud" in model.lower():
+            raise ValueError("Choose an installed local Ollama model, not a cloud model.")
+        self.client, self.model, self.num_ctx = client, model, num_ctx
+        self.think_supported = True
+
+    async def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        schema: type[BaseModel] | None = None,
+        effort: Effort = "medium",
+    ) -> Reply:
+        payload: dict[str, object] = {
+            "model": self.model,
+            "stream": False,
+            "messages": [self.wire(m) for m in messages],
+            "options": {"temperature": 0, "num_ctx": self.num_ctx},
+        }
+        if schema is not None:
+            payload["format"] = inline_schema(schema)
+        elif tools:
+            payload["tools"] = tools
+        if self.think_supported:
+            payload["think"] = effort != "low"
+        started = perf_counter()
+        try:
+            response = await self.client.post(self.endpoint, json=payload)
+            if response.status_code == 400 and "think" in response.text.lower():
+                self.think_supported = False  # model has no thinking switch; do not ask again
+                payload.pop("think", None)
+                response = await self.client.post(self.endpoint, json=payload)
+            if response.status_code == 404:
+                raise BackendError(
+                    f"Ollama does not have the model '{self.model}'. Run: ollama pull {self.model}"
+                )
+            response.raise_for_status()
+        except httpx.ConnectError:
+            raise BackendError(
+                "Cannot reach Ollama. Is it running at the configured URL?"
+            ) from None
+        except httpx.HTTPError as error:
+            raise BackendError(f"Ollama request failed: {type(error).__name__}.") from None
+        document = response.json()
+        message = document.get("message") if isinstance(document, dict) else None
+        if not isinstance(message, dict):
+            raise BackendError("Invalid Ollama response: missing message.")
+        calls = [
+            ToolCall(
+                id=f"call_{index}",
+                name=str(item["function"]["name"]),
+                arguments=parse_arguments(item["function"].get("arguments")),
+            )
+            for index, item in enumerate(message.get("tool_calls") or [])
+        ]
+        reply = ChatMessage(
+            role="assistant", content=strip_thinking(message.get("content") or ""), tool_calls=calls
+        )
+        usage = Usage(
+            prompt_tokens=int(document.get("prompt_eval_count") or 0),
+            completion_tokens=int(document.get("eval_count") or 0),
+            seconds=perf_counter() - started,
+        )
+        return Reply(message=reply, usage=usage)
+
+    @staticmethod
+    def wire(message: ChatMessage) -> dict[str, object]:
+        data: dict[str, object] = {"role": message.role, "content": message.content}
+        if message.tool_calls:
+            data["tool_calls"] = [
+                {"function": {"name": c.name, "arguments": c.arguments}} for c in message.tool_calls
+            ]
+        if message.role == "tool" and message.name:
+            data["tool_name"] = message.name
+        return data
+
+
+class LMStudioLLM:
+    backend = "lmstudio"
+
+    def __init__(self, client: httpx.AsyncClient, url: str, model: str) -> None:
+        self.base = loopback_origin(url, "LMSTUDIO_URL")
+        self.client, self.model = client, model.strip()
+
+    async def resolve_model(self) -> str:
+        if not self.model:
+            models = await list_lmstudio_models(self.client, self.base)
+            if not models:
+                raise BackendError("LM Studio reports no model. Load one in the app first.")
+            self.model = models[0]
+        return self.model
+
+    async def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        schema: type[BaseModel] | None = None,
+        effort: Effort = "medium",
+    ) -> Reply:
+        payload: dict[str, object] = {
+            "model": await self.resolve_model(),
+            "stream": False,
+            "temperature": 0,
+            "reasoning_effort": effort,
+            "messages": [self.wire(m) for m in messages],
+        }
+        if schema is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.__name__,
+                    "strict": True,
+                    "schema": inline_schema(schema),
+                },
+            }
+        elif tools:
+            payload["tools"] = tools
+        started = perf_counter()
+        try:
+            response = await self.client.post(self.base + "/v1/chat/completions", json=payload)
+            response.raise_for_status()
+        except httpx.ConnectError:
+            raise BackendError(
+                "Cannot reach LM Studio. Start its local server (Developer tab)."
+            ) from None
+        except httpx.HTTPStatusError as error:
+            detail = error.response.text[:200].replace("\n", " ")
+            raise BackendError(
+                f"LM Studio rejected the request ({error.response.status_code}): {detail}"
+            ) from None
+        except httpx.HTTPError as error:
+            raise BackendError(f"LM Studio request failed: {type(error).__name__}.") from None
+        document = response.json()
+        try:
+            message = document["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError):
+            raise BackendError("Invalid LM Studio response: missing message.") from None
+        calls = [
+            ToolCall(
+                id=str(item.get("id") or f"call_{index}"),
+                name=str(item["function"]["name"]),
+                arguments=parse_arguments(item["function"].get("arguments")),
+            )
+            for index, item in enumerate(message.get("tool_calls") or [])
+        ]
+        reply = ChatMessage(
+            role="assistant", content=strip_thinking(message.get("content") or ""), tool_calls=calls
+        )
+        raw_usage = document.get("usage") or {}
+        usage = Usage(
+            prompt_tokens=int(raw_usage.get("prompt_tokens") or 0),
+            completion_tokens=int(raw_usage.get("completion_tokens") or 0),
+            seconds=perf_counter() - started,
+        )
+        return Reply(message=reply, usage=usage)
+
+    @staticmethod
+    def wire(message: ChatMessage) -> dict[str, object]:
+        data: dict[str, object] = {"role": message.role, "content": message.content}
+        if message.tool_calls:
+            data["tool_calls"] = [
+                {
+                    "id": c.id,
+                    "type": "function",
+                    "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
+                }
+                for c in message.tool_calls
+            ]
+        if message.role == "tool":
+            data["tool_call_id"] = message.tool_call_id or ""
+        return data
+
+
+async def list_lmstudio_models(client: httpx.AsyncClient, base: str) -> list[str]:
+    try:
+        response = await client.get(base + "/v1/models")
+        response.raise_for_status()
+        return [str(item["id"]) for item in response.json()["data"]]
+    except httpx.ConnectError:
+        raise BackendError(
+            "Cannot reach LM Studio. Start its local server (Developer tab)."
+        ) from None
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        raise BackendError("LM Studio returned an unreadable model list.") from None
+
+
+async def list_ollama_models(client: httpx.AsyncClient, base: str) -> list[str]:
+    try:
+        response = await client.get(base + "/api/tags")
+        response.raise_for_status()
+        return [str(item["name"]) for item in response.json()["models"]]
+    except httpx.ConnectError:
+        raise BackendError("Cannot reach Ollama. Is it running at the configured URL?") from None
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        raise BackendError("Ollama returned an unreadable model list.") from None
+
+
+@asynccontextmanager
+async def local_client(settings: Settings) -> AsyncIterator[httpx.AsyncClient]:
+    timeout = httpx.Timeout(settings.request_timeout, connect=5)
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as c:
+        yield c
+
+
+async def installed_models(settings: Settings, backend: str) -> list[str]:
+    """What the chosen local server offers; used by the UI to fill the model picker."""
+    if backend == "offline":
+        return ["deterministic"]
+    async with local_client(settings) as client:
+        if backend == "ollama":
+            return await list_ollama_models(
+                client, loopback_origin(settings.ollama_url, "OLLAMA_URL")
+            )
+        return await list_lmstudio_models(
+            client, loopback_origin(settings.lmstudio_url, "LMSTUDIO_URL")
+        )
+
+
+@asynccontextmanager
+async def open_llm(
+    settings: Settings, backend: str | None = None, model: str | None = None
+) -> AsyncIterator[LLM]:
+    """The one place that builds a local model. Cloud endpoints cannot pass `loopback_origin`."""
+    choice = backend or settings.backend
+    if choice == "offline":
+        from .offline import OfflineLLM
+
+        yield OfflineLLM()
+        return
+    async with local_client(settings) as client:
+        if choice == "ollama":
+            yield OllamaLLM(
+                client,
+                settings.ollama_url,
+                (model or settings.ollama_model),
+                num_ctx=settings.ollama_num_ctx,
+            )
+        elif choice == "lmstudio":
+            yield LMStudioLLM(client, settings.lmstudio_url, model or settings.lmstudio_model)
+        else:
+            raise ValueError(f"Unknown backend: {choice}")
+
+
+T = TypeVar("T", bound=BaseModel)
+
+
+async def structured(
+    llm: LLM,
+    messages: Sequence[ChatMessage],
+    schema: type[T],
+    *,
+    effort: Effort,
+    attempts: int = 2,
+    check: Callable[[T], None] | None = None,
+) -> tuple[T, list[Usage]]:
+    """Ask for schema-shaped JSON. A bad reply goes back once with the specific validation error."""
+    history = list(messages)
+    usages: list[Usage] = []
+    problem = ""
+    for _ in range(attempts):
+        reply = await llm.chat(history, schema=schema, effort=effort)
+        usages.append(reply.usage)
+        text = reply.message.content
+        try:
+            value = schema.model_validate_json(extract_json(text))
+            if check is not None:
+                check(value)
+            return value, usages
+        except (ValidationError, ValueError) as error:
+            problem = str(error)[:600]
+            history = [
+                *history,
+                reply.message,
+                ChatMessage(
+                    role="user",
+                    content=f"That reply did not match the schema: {problem}\nReply again.",
+                ),
+            ]
+    raise BackendError(f"The model did not produce a valid {schema.__name__}: {problem}")
+
+
+def extract_json(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n|\n?```$", "", text).strip()
+    if text.startswith("{"):
+        return text
+    start, end = text.find("{"), text.rfind("}")
+    return text[start : end + 1] if 0 <= start < end else text

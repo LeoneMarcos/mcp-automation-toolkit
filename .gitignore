@@ -10,3 +10,6 @@ dist/
 
 # Local execution traces
 *.jsonl
+
+# Mini harness: missions, workspaces and calibration
+.harness/
