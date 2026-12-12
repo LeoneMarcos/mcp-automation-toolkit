@@ -74,15 +74,33 @@ class Question(StrictModel):
     options: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
         default_factory=list, max_length=6
     )  # empty means free text
+    multiple: bool = False  # more than one option may be picked; the answer is then a list
 
     @model_validator(mode="before")
     @classmethod
     def lenient(cls, data: object) -> object:
         if not isinstance(data, dict):
             return data
-        data = _known(cls, data, {"question": "text", "choices": "options", "key": "id"})
+        data = _known(
+            cls,
+            data,
+            {
+                "question": "text",
+                "choices": "options",
+                "key": "id",
+                "allow_multiple": "multiple",
+                "multi_select": "multiple",
+                "multiselect": "multiple",
+            },
+        )
         data["id"] = _slug(data.get("id"), "q")
         data["options"] = _lines(data.get("options"), 6, 120)
+        flag = data.get("multiple")
+        # Only a real choice can be multi-select, and a string such as "true" is still a yes.
+        data["multiple"] = bool(data["options"]) and (
+            flag is True
+            or (isinstance(flag, str) and flag.strip().lower() in {"true", "yes", "sim"})
+        )
         return data
 
 

@@ -163,6 +163,12 @@ async def make_plan(
     return built[0], usages
 
 
-def exchanges_from(mission: Mission, answers: dict[str, str]) -> list[Exchange]:
+def exchanges_from(mission: Mission, answers: dict[str, str | list[str]]) -> list[Exchange]:
+    """What the person said, word for word. A multi-select answer reads as one line."""
     by_id = {q.id: q for q in mission.questions}
-    return [Exchange(question=by_id[qid].text, answer=text) for qid, text in answers.items()]
+    return [
+        Exchange(
+            question=by_id[qid].text, answer=text if isinstance(text, str) else "; ".join(text)
+        )
+        for qid, text in answers.items()
+    ]
