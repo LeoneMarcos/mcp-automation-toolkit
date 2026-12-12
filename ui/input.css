@@ -380,3 +380,29 @@
     background: oklch(0 0 0 / 0.45);
   }
 }
+
+@layer components {
+  .overview {
+    @apply mx-auto mt-3 max-w-3xl rounded-xl border bg-card text-sm;
+  }
+  .overview summary {
+    @apply flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 font-medium;
+  }
+  .overview[open] summary svg:last-child { @apply rotate-180; }
+  .overview ol {
+    @apply relative max-h-[24dvh] overflow-auto border-t p-1.5;
+  }
+  .overview li {
+    @apply flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-muted-foreground;
+  }
+  .overview li[aria-current] { @apply bg-muted font-medium text-foreground; }
+  #artifactDialog { @apply w-[min(80rem,94vw)] max-h-[94dvh]; }
+  #largePreview iframe { @apply h-[78dvh] rounded-none; }
+  #largePreview img { @apply max-h-[78dvh]; }
+  #deleteDialog { @apply max-w-md; }
+  #thinkingTime { @apply whitespace-nowrap; }
+  @media (max-height: 560px) {
+    .overview ol { max-height: 15dvh; }
+    #composerHint { display: none; }
+  }
+}

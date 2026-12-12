@@ -290,6 +290,28 @@ class DurableState:
             await asyncio.sleep(0.02)
         raise TimeoutError("The inbox did not become idle.")
 
+    async def forget(self, mission_id: str, remove: Callable[[], None]) -> bool:
+        """Exclude worker claims while checking for outstanding decisions and deleting."""
+
+        def op(cx: Cx) -> bool:
+            rows = cx.q(
+                "SELECT status FROM harness_inbox WHERE mission_id = ?"
+                + (" FOR UPDATE" if self.db.pg else ""),
+                (mission_id,),
+            )
+            if any(row["status"] in ("pending", "processing") for row in rows):
+                return False
+            cx.q(
+                "DELETE FROM harness_timers WHERE mission_id = ? AND kind = 'followup'",
+                (mission_id,),
+            )
+            cx.q("DELETE FROM harness_outbox WHERE mission_id = ?", (mission_id,))
+            cx.q("DELETE FROM harness_inbox WHERE mission_id = ?", (mission_id,))
+            remove()
+            return True
+
+        return await self.db.run(op)
+
     async def inbox_rows(self) -> list[Row]:
         return await self.db.run(lambda cx: cx.q("SELECT * FROM harness_inbox ORDER BY id"))
 

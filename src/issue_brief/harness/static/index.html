@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -10,6 +10,7 @@
 <link rel="preload" href="/static/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/theme.js"></script>
+<script src="/static/i18n.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body class="h-dvh overflow-hidden">
@@ -33,152 +34,163 @@
 <div class="flex h-dvh">
 
   <!-- Sidebar: missions. A drawer below lg. -->
-  <aside id="sidebar" class="flex w-72 shrink-0 flex-col border-r bg-sidebar max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:-translate-x-full max-lg:shadow-xl max-lg:transition-transform max-lg:data-[open=true]:translate-x-0 motion-reduce:transition-none" aria-label="Missões" data-open="false">
+  <aside id="sidebar" class="flex w-72 shrink-0 flex-col border-r bg-sidebar max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:-translate-x-full max-lg:shadow-xl max-lg:transition-transform max-lg:data-[open=true]:translate-x-0 motion-reduce:transition-none" aria-label="Missions" data-open="false">
     <div class="flex h-14 items-center gap-2.5 px-4">
       <svg class="size-7 text-foreground" viewBox="0 0 32 32" role="img" aria-label="My Harness"><use href="#mark"/></svg>
       <span class="text-[15px] font-semibold tracking-tight">My Harness</span>
-      <button id="closeSide" class="btn btn-ghost btn-icon ml-auto lg:hidden" type="button" aria-label="Fechar menu">
+      <button id="closeSide" class="btn btn-ghost btn-icon ml-auto lg:hidden" type="button" aria-label="Close menu">
         <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
       </button>
     </div>
     <div class="px-3 pb-2">
       <button id="newMission" class="btn btn-outline w-full justify-start" type="button">
         <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#message-square-plus"/></svg>
-        <span>Nova missão</span>
+        <span>New mission</span>
       </button>
     </div>
-    <nav class="min-h-0 flex-1 overflow-y-auto px-3 pb-3" aria-label="Missões recentes">
-      <p class="px-2.5 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">Recentes</p>
+    <nav class="min-h-0 flex-1 overflow-y-auto px-3 pb-3" aria-label="Recent missions">
+      <p class="px-2.5 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">Recent</p>
       <div id="missionList" class="space-y-0.5"></div>
     </nav>
-    <div class="border-t p-3">
-      <button id="openSettings" class="side-item" type="button">
-        <svg class="icon text-muted-foreground" aria-hidden="true"><use href="/static/icons.svg#sliders-horizontal"/></svg>
-        <span>Instruções e agendamentos</span>
-      </button>
-    </div>
   </aside>
   <div id="scrim" class="fixed inset-0 z-30 bg-black/40 lg:hidden" hidden></div>
 
   <div class="flex min-w-0 flex-1 flex-col">
     <header class="relative flex h-14 shrink-0 items-center gap-1.5 border-b px-3">
-      <button id="openSide" class="btn btn-ghost btn-icon lg:hidden" type="button" aria-label="Abrir menu de missões" aria-controls="sidebar" aria-expanded="false">
+      <button id="openSide" class="btn btn-ghost btn-icon lg:hidden" type="button" aria-label="Open missions menu" aria-controls="sidebar" aria-expanded="false">
         <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#panel-left"/></svg>
       </button>
-      <h1 id="title" class="min-w-0 truncate px-1 text-[15px] font-medium">Nova missão</h1>
+      <h1 id="title" class="min-w-0 truncate px-1 text-[15px] font-medium">New mission</h1>
       <span id="phaseBadge" class="badge max-sm:hidden" hidden></span>
       <div class="ml-auto flex items-center gap-0.5">
-        <button id="bell" class="btn btn-ghost btn-icon relative" type="button" aria-label="Avisos" aria-expanded="false" aria-controls="notifPanel" title="Avisos">
+        <button id="bell" class="btn btn-ghost btn-icon relative" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notifPanel" title="Notifications">
           <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#bell"/></svg>
           <span id="badge" class="absolute top-1 right-1 min-w-4 rounded-full bg-foreground px-1 text-center text-[10px] leading-4 font-semibold text-background" hidden>0</span>
         </button>
-        <button id="theme" class="btn btn-ghost btn-icon" type="button" aria-label="Alternar tema claro e escuro" title="Alternar tema">
+        <button id="openSettings" class="btn btn-ghost btn-icon" type="button" aria-label="Settings" title="Settings">
+          <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg>
+        </button>
+        <button id="theme" class="btn btn-ghost btn-icon" type="button" aria-label="Switch between light and dark themes" title="Toggle theme">
           <svg class="icon size-[18px] dark:hidden" aria-hidden="true"><use href="/static/icons.svg#moon"/></svg>
           <svg class="icon hidden size-[18px] dark:block" aria-hidden="true"><use href="/static/icons.svg#sun"/></svg>
         </button>
       </div>
 
-      <section id="notifPanel" class="card absolute top-full right-3 z-30 mt-2 w-[min(24rem,calc(100vw-1.5rem))] shadow-lg" aria-label="Avisos" hidden>
+      <section id="notifPanel" class="card absolute top-full right-3 z-30 mt-2 w-[min(24rem,calc(100vw-1.5rem))] shadow-lg" aria-label="Notifications" hidden>
         <div class="border-b px-4 py-3">
-          <h2 class="text-sm font-semibold">Avisos</h2>
-          <p class="text-[13px] text-muted-foreground">Só o que pede você: plano, perguntas e resultado final.</p>
+          <h2 class="text-sm font-semibold">Notifications</h2>
+          <p class="text-[13px] text-muted-foreground">Questions, approvals and mission results.</p>
         </div>
         <div id="notes" class="max-h-[60vh] overflow-auto px-4"></div>
         <div class="flex flex-wrap items-center gap-3 border-t px-4 py-3">
-          <button id="desktop" class="btn btn-outline btn-sm" type="button">Avisos do navegador</button>
+          <button id="desktop" class="btn btn-outline btn-sm" type="button">Browser notifications</button>
           <span id="desktopNote" class="text-[13px] text-muted-foreground"></span>
         </div>
       </section>
     </header>
 
+    <div class="shrink-0 px-3" id="overview" hidden>
+      <details class="overview" open>
+        <summary><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg>
+          <span>Execution plan</span><span id="progress" class="meta ml-auto"></span>
+          <svg class="icon size-4" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
+        </summary>
+        <ol id="steps"></ol>
+      </details>
+    </div>
     <main id="scroller" class="min-h-0 flex-1 overflow-y-auto">
       <section id="welcome" class="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10">
         <svg class="mb-6 size-12 text-foreground" viewBox="0 0 32 32" aria-hidden="true"><use href="#mark"/></svg>
-        <h2 class="text-[28px] leading-tight font-semibold tracking-tight text-balance sm:text-[32px]">O que vamos resolver?</h2>
-        <p class="mt-2 max-w-xl text-pretty text-muted-foreground">Descreva o resultado que você quer. O modelo local tira dúvidas, propõe um plano, só executa depois do seu OK e confere o resultado no fim.</p>
+        <h2 class="text-[28px] leading-tight font-semibold tracking-tight text-balance sm:text-[32px]">What would you like to accomplish?</h2>
+        <p class="mt-2 max-w-xl text-pretty text-muted-foreground">Describe the result you want. Your local model will propose a plan and wait for your approval before it starts.</p>
         <ol class="mt-8 grid gap-px overflow-hidden rounded-xl border bg-border text-[13px] grid-cols-2 sm:grid-cols-4">
-          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">01</span><p class="mt-1 font-medium">Escopo</p><p class="text-muted-foreground">Pergunta só o que falta.</p></li>
-          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">02</span><p class="mt-1 font-medium">Plano</p><p class="text-muted-foreground">Você aprova ou pede ajuste.</p></li>
-          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">03</span><p class="mt-1 font-medium">Execução</p><p class="text-muted-foreground">Numa pasta isolada.</p></li>
-          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">04</span><p class="mt-1 font-medium">Validação</p><p class="text-muted-foreground">Critério por critério.</p></li>
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">01</span><p class="mt-1 font-medium">Scope</p><p class="text-muted-foreground">Fill in any gaps.</p></li>
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">02</span><p class="mt-1 font-medium">Plan</p><p class="text-muted-foreground">Approve or request changes.</p></li>
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">03</span><p class="mt-1 font-medium">Execution</p><p class="text-muted-foreground">Work in an isolated folder.</p></li>
+          <li class="bg-background px-3.5 py-3"><span class="font-mono text-muted-foreground">04</span><p class="mt-1 font-medium">Validation</p><p class="text-muted-foreground">Check each criterion.</p></li>
         </ol>
       </section>
       <div id="thread" class="thread" hidden></div>
     </main>
 
     <footer class="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <details id="preview" class="mx-auto mb-2 max-w-3xl text-sm" hidden>
+        <summary class="cursor-pointer font-medium">Model reasoning</summary>
+        <p class="thinking mt-1 max-h-[15dvh] overflow-auto" id="previewText"></p>
+      </details>
       <div id="status" class="statusbar" role="status" hidden>
         <span id="statusIcon" class="grid size-5 shrink-0 place-items-center"></span>
         <span class="min-w-0 flex-1 line-clamp-2">
+          <span id="thinkingTime" class="mr-1 font-medium tabular-nums" aria-live="off" hidden></span>
           <span id="statusDoing" class="font-medium"></span>
           <span id="statusDetail" class="text-muted-foreground"></span>
         </span>
         <span class="flex items-center gap-3 max-sm:basis-full max-sm:pl-8">
-          <span class="counter" title="Tempo de trabalho do modelo nesta missão">
+          <span class="counter" title="Time spent working on this mission">
             <svg class="icon size-3.5" aria-hidden="true"><use href="/static/icons.svg#clock"/></svg><span id="countTime">0s</span>
           </span>
-          <span class="counter" title="Tokens usados nesta missão, todas as etapas">
+          <span class="counter" title="Tokens used across all phases">
             <svg class="icon size-3.5" aria-hidden="true"><use href="/static/icons.svg#coins"/></svg><span id="countTokens">0</span>
           </span>
-          <span class="counter max-sm:hidden" title="Chamadas ao modelo nesta missão">
+          <span class="counter max-sm:hidden" title="Model calls for this mission">
             <svg class="icon size-3.5" aria-hidden="true"><use href="/static/icons.svg#cpu"/></svg><span id="countCalls">0</span>
           </span>
         </span>
       </div>
 
       <form id="composer" class="composer relative mx-auto w-full max-w-3xl" novalidate>
-        <label for="input" class="sr-only">Mensagem</label>
-        <textarea id="input" rows="1" maxlength="4000" placeholder="Descreva a missão…" autocomplete="off"></textarea>
+        <label for="input" class="sr-only">Message</label>
+        <textarea id="input" rows="1" maxlength="4000" placeholder="Describe your mission…" autocomplete="off"></textarea>
         <div class="flex items-center gap-0.5 px-2 pb-2">
           <div class="sm:relative">
-            <button id="modelChip" class="chip" type="button" aria-expanded="false" aria-controls="modelPop" title="Modelo e esforço">
+            <button id="modelChip" class="chip" type="button" aria-expanded="false" aria-controls="modelPop" title="Model and effort">
               <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#cpu"/></svg>
-              <span id="modelLabel" class="max-w-[8.5rem] truncate sm:max-w-[14rem]">Modelo</span>
+              <span id="modelLabel" class="max-w-[8.5rem] truncate sm:max-w-[14rem]">Model</span>
               <svg class="icon chip-chev size-3.5" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
             </button>
-            <div id="modelPop" class="popover space-y-4" role="dialog" aria-label="Modelo" hidden>
+            <div id="modelPop" class="popover space-y-4" role="dialog" aria-label="Model" hidden>
               <div>
-                <span class="label">Servidor do modelo</span>
-                <div id="backend" class="segmented" role="radiogroup" aria-label="Servidor do modelo"></div>
+                <span class="label">Model server</span>
+                <div id="backend" class="segmented" role="radiogroup" aria-label="Model server"></div>
               </div>
               <div>
-                <label class="label" for="model">Modelo</label>
-                <input id="model" class="field" type="text" list="models" spellcheck="false" autocomplete="off" placeholder="o padrão do servidor">
+                <label class="label" for="model">Model</label>
+                <input id="model" class="field" type="text" list="models" spellcheck="false" autocomplete="off" placeholder="Server default">
                 <datalist id="models"></datalist>
                 <p id="backendNote" class="hint"></p>
               </div>
               <div>
-                <span class="label">Esforço</span>
-                <div id="effort" class="segmented" role="radiogroup" aria-label="Esforço"></div>
-                <p class="hint">Mais esforço: mais tempo pensando e mais rodadas por tarefa.</p>
+                <span class="label">Effort</span>
+                <div id="effort" class="segmented" role="radiogroup" aria-label="Effort"></div>
+                <p class="hint">Higher effort allows more thinking time and more rounds per task.</p>
               </div>
             </div>
           </div>
           <div class="min-w-0 sm:relative">
-            <button id="folderChip" class="chip" type="button" aria-expanded="false" aria-controls="folderPop" title="Pasta onde as missões criam arquivos">
+            <button id="folderChip" class="chip" type="button" aria-expanded="false" aria-controls="folderPop" title="Where missions create files">
               <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg>
-              <span id="folderLabel" class="truncate max-sm:max-w-[7rem] sm:max-w-[16rem]">Pasta</span>
+              <span id="folderLabel" class="truncate max-sm:max-w-[7rem] sm:max-w-[16rem]">Folder</span>
               <svg class="icon chip-chev size-3.5" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
             </button>
-            <div id="folderPop" class="popover" role="dialog" aria-label="Pasta de trabalho" hidden>
+            <div id="folderPop" class="popover" role="dialog" aria-label="Workspace" hidden>
               <div class="mb-1.5 flex items-center gap-2">
-                <label class="label mb-0" for="base">Pasta das missões</label>
+                <label class="label mb-0" for="base">Mission folders</label>
                 <span id="baseKind" class="badge"></span>
               </div>
               <input id="base" class="field font-mono text-[13px]" type="text" spellcheck="false" autocomplete="off" aria-describedby="baseHint baseErr">
               <p id="baseHint" class="hint"></p>
               <p id="baseErr" class="error" role="alert"></p>
               <div class="mt-3 flex flex-wrap gap-2">
-                <button id="baseSave" class="btn btn-sm" type="button">Usar esta pasta</button>
-                <button id="baseReset" class="btn btn-ghost btn-sm" type="button">Voltar à padrão</button>
+                <button id="baseSave" class="btn btn-sm" type="button">Use this folder</button>
+                <button id="baseReset" class="btn btn-ghost btn-sm" type="button">Restore default</button>
               </div>
             </div>
           </div>
           <span class="flex-1"></span>
-          <button id="send" class="btn btn-icon rounded-full" type="submit" aria-label="Enviar" title="Enviar (Enter)">
+          <button id="send" class="btn btn-icon rounded-full" type="submit" aria-label="Send" title="Send (Enter)">
             <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#arrow-up"/></svg>
           </button>
-          <button id="stop" class="btn btn-icon rounded-full" type="button" aria-label="Parar a missão" title="Parar a missão" hidden>
+          <button id="stop" class="btn btn-icon rounded-full" type="button" aria-label="Stop mission" title="Stop mission" hidden>
             <svg class="icon size-3.5 fill-current" aria-hidden="true"><use href="/static/icons.svg#square"/></svg>
           </button>
         </div>
@@ -192,49 +204,53 @@
 <dialog id="settings" class="sheet" aria-labelledby="settingsTitle">
   <div class="flex h-full flex-col">
     <div class="flex items-center gap-3 border-b px-5 py-3.5">
-      <h2 id="settingsTitle" class="text-base font-semibold">Instruções e agendamentos</h2>
-      <button id="closeSettings" class="btn btn-ghost btn-icon ml-auto" type="button" aria-label="Fechar">
+      <h2 id="settingsTitle" class="text-base font-semibold">Settings</h2>
+      <button id="closeSettings" class="btn btn-ghost btn-icon ml-auto" type="button" aria-label="Close">
         <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
       </button>
     </div>
+    <div class="flex items-center justify-between gap-2 px-5 py-4">
+      <label class="text-sm font-medium" for="language">Interface language</label>
+      <select class="field max-w-44" id="language"><option value="en">English</option><option value="pt-BR">Português (Brasil)</option></select>
+    </div>
     <div class="flex gap-1 overflow-x-auto border-b px-5" role="tablist">
-      <button id="tabInstr" class="tab" type="button" role="tab" aria-selected="true" aria-controls="paneInstr">Instruções</button>
-      <button id="tabSched" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneSched">Recorrentes</button>
-      <button id="tabDiag" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneDiag">Diagnóstico</button>
+      <button id="tabInstr" class="tab" type="button" role="tab" aria-selected="true" aria-controls="paneInstr">Instructions</button>
+      <button id="tabSched" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneSched">Recurring</button>
+      <button id="tabDiag" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneDiag">Diagnostics</button>
     </div>
     <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
       <section id="paneInstr" role="tabpanel" aria-labelledby="tabInstr" class="space-y-3">
-        <p class="text-sm text-muted-foreground">Valem para todas as missões: o modelo lê no início de cada etapa.</p>
-        <label class="label" for="instructions">Instruções permanentes</label>
-        <textarea id="instructions" class="field min-h-56" maxlength="4000" placeholder="Ex.: responda em português; prefira arquivos Markdown; nunca apague arquivos."></textarea>
+        <p class="text-sm text-muted-foreground">The model reads these at the start of each phase, for every mission.</p>
+        <label class="label" for="instructions">Standing instructions</label>
+        <textarea id="instructions" class="field min-h-56" maxlength="4000" placeholder="For example, prefer Markdown and never delete files."></textarea>
         <div class="flex items-center gap-3">
-          <button id="saveInstr" class="btn" type="button">Salvar instruções</button>
+          <button id="saveInstr" class="btn" type="button">Save instructions</button>
           <span id="instrNote" class="text-[13px] text-muted-foreground" role="status"></span>
         </div>
       </section>
       <section id="paneSched" role="tabpanel" aria-labelledby="tabSched" class="space-y-5" hidden>
         <div class="space-y-3">
-          <label class="label" for="schedMission">Nova missão recorrente</label>
-          <textarea id="schedMission" class="field" maxlength="4000" placeholder="O que fazer a cada rodada."></textarea>
+          <label class="label" for="schedMission">New recurring mission</label>
+          <textarea id="schedMission" class="field" maxlength="4000" placeholder="What should happen on each run?"></textarea>
           <div class="flex flex-wrap items-end gap-3">
             <div>
-              <label class="label" for="schedEvery">A cada (minutos)</label>
+              <label class="label" for="schedEvery">Every (minutes)</label>
               <input id="schedEvery" class="field w-32" type="number" min="1" value="60">
             </div>
             <button id="addSched" class="btn" type="button">
-              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#calendar-clock"/></svg><span>Agendar</span>
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#calendar-clock"/></svg><span>Schedule</span>
             </button>
           </div>
           <p id="schedWith" class="hint"></p>
           <p id="schedErr" class="error" role="alert"></p>
         </div>
         <div>
-          <h3 class="mb-1 text-sm font-semibold">Agendadas</h3>
+          <h3 class="mb-1 text-sm font-semibold">Scheduled</h3>
           <div id="schedules"></div>
         </div>
       </section>
       <section id="paneDiag" role="tabpanel" aria-labelledby="tabDiag" class="space-y-4" hidden>
-        <p class="text-sm text-muted-foreground">Detalhes técnicos do servidor, para quando algo não funcionar como esperado.</p>
+        <p class="text-sm text-muted-foreground">Local server configuration and troubleshooting details.</p>
         <dl id="diag" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm"></dl>
       </section>
     </div>
@@ -247,7 +263,7 @@
     <div class="flex items-center gap-3 border-b px-5 py-3">
       <svg class="icon text-muted-foreground" aria-hidden="true"><use href="/static/icons.svg#file-text"/></svg>
       <h2 id="fileTitle" class="min-w-0 truncate font-mono text-sm font-medium"></h2>
-      <button id="closeFile" class="btn btn-ghost btn-icon ml-auto" type="button" aria-label="Fechar">
+      <button id="closeFile" class="btn btn-ghost btn-icon ml-auto" type="button" aria-label="Close">
         <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
       </button>
     </div>
@@ -255,5 +271,26 @@
   </div>
 </dialog>
 
+<dialog id="artifactDialog" class="modal" aria-labelledby="artifactTitle">
+  <div class="flex items-center justify-between gap-2 p-3">
+    <h2 id="artifactTitle" class="truncate font-medium"></h2>
+    <button id="closeArtifact" type="button" class="btn btn-ghost btn-icon" aria-label="Close">
+      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
+    </button>
+  </div>
+  <div id="largePreview"></div>
+</dialog>
+<dialog id="deleteDialog" class="modal max-w-md" aria-labelledby="deleteTitle">
+  <div class="space-y-4 p-5">
+    <h2 id="deleteTitle" class="font-semibold">Delete mission?</h2>
+    <p id="deleteTopic" class="line-clamp-3 text-sm break-all"></p>
+    <p class="text-sm text-muted-foreground">This permanently removes the history and notifications. Workspace files and schedules are kept.</p>
+    <p id="deleteError" class="error" role="alert"></p>
+    <div class="flex justify-end gap-2">
+      <button type="button" class="btn btn-outline" id="keep" autofocus>Cancel</button>
+      <button type="button" class="btn" id="confirmDelete">Delete mission</button>
+    </div>
+  </div>
+</dialog>
 </body>
 </html>

@@ -102,11 +102,21 @@ um **cartão final** com o resultado, os arquivos e a pasta.
   …", "usou write_file", "modelo respondendo há 12s"), com contadores ao vivo de **tempo**,
   **tokens** e **chamadas ao modelo** da missão inteira (escopo, plano, execução e validação; os
   totais ficam salvos na missão). O tempo corre a cada segundo; os tokens sobem a cada resposta do
-  modelo (não há streaming de tokens). Se o servidor devolve o raciocínio do modelo (campo
-  `thinking` do Ollama, `reasoning_content` do LM Studio ou tags `<think>`), ele aparece em
-  "Raciocínio do modelo", junto da etapa a que pertence.
+  modelo. A interface consulta o processo de execução a cada segundo. O raciocínio enviado
+  em campos separados por Ollama ou LM Studio aparece durante a chamada, até 2.000 caracteres.
+  Com respostas sem streaming ou tags `<think>` no texto, aparece no fim da resposta.
+- **Idioma.** A engrenagem abre **Settings → Interface language**. O padrão é inglês.
+  A escolha de português fica neste navegador. O modelo recebe a instrução de escrever no
+  idioma da missão. A simulação offline usa exemplos fixos em inglês.
+- **Plano de execução.** A lista recolhível mostra tarefas concluídas, atual e pendentes.
+  Excluir em **Recentes** remove registro, eventos, capturas, avisos e lembretes. Pare uma
+  execução antes de excluir. A pasta de trabalho, as notas globais e as recorrências ficam.
+- **Entrega.** O último retorno do executor deve resumir o resultado, como usar e limitações.
+  Se vier incompleto, o agente pode fazer uma chamada adicional sem ferramentas na validação,
+  respeitando os limites. O cartão permite copiar o caminho, abrir a pasta na máquina do
+  servidor ou iniciar outra missão em outra pasta. Missões antigas usam os dados disponíveis.
 - **Sem detalhe técnico na tela principal.** Worker, banco (SQLite/PostgreSQL), comandos permitidos
-  e pastas padrão ficam em **Instruções e agendamentos → Diagnóstico**. Instruções permanentes e
+  e pastas padrão ficam em **Configurações → Diagnóstico**. Instruções permanentes e
   missões recorrentes ficam nas outras abas do mesmo painel.
 - **Visual:** nome **My Harness**, marca própria (um "H" com um nó no centro, recortado de um
   quadrado; `static/logo.svg` é o favicon e segue o tema do sistema), esquema **monocromático**
@@ -126,6 +136,39 @@ um **cartão final** com o resultado, os arquivos e a pasta.
 
   Os fontes ficam em `ui/input.css` (tokens e componentes) e `static/app.js`/`index.html` (classes).
   Licenças dos ativos de terceiros: `ui/NOTICE.md`.
+
+## Testar entregas web
+
+Para validar HTML, instale o Chromium do Playwright uma vez e inicie com o extra visual.
+Para JavaScript, instale também o Node.js e deixe `node` no PATH.
+
+```bash
+uv sync --locked --extra visual
+uv run --locked --extra visual playwright install chromium
+uv run --locked --extra visual issue-brief-harness
+```
+
+O botão **Testar** amplia a prévia servida pelo harness. Scripts, módulos ES, CSS, imagens e
+JSON devem usar caminhos relativos à página ou ao módulo. O iframe tem origem opaca, sem
+acesso ao documento pai. Uma chave de leitura por missão restringe os recursos acessíveis.
+A prévia bloqueia recursos externos. Projetos que exigem servidor próprio, CDN, caminhos
+absolutos da raiz ou APIs de armazenamento podem precisar de outro ambiente.
+
+Para testar separadamente, abra um terminal na pasta da missão e rode
+`python -m http.server 8080 --bind 127.0.0.1`. Acesse `http://127.0.0.1:8080/index.html`.
+Encerre com Ctrl+C. Esse servidor serve a pasta inteira e não aplica o isolamento da prévia.
+
+Na validação final, o harness confere JSON, compila Python em memória, resolve referências
+locais do HTML e passa JavaScript ao `node --check` por entrada padrão, respeitando o modo
+de cada script. Depois, se houver HTML, o Chromium abre uma cópia em memória sem rede,
+priorizando o `index.html` mais próximo da raiz. Por tentativa, registra uma captura de
+1280 × 720 e até 12 diagnósticos de inicialização, incluindo erros de script, console e 404.
+A observação vai até cerca de 1,2 s após o carregamento. A captura não comprova interação,
+jogabilidade, qualidade visual ou funcionamento de outras páginas.
+
+Falhas entram no fluxo de correção já existente. Ferramenta indisponível gera **Não verificado**
+e impede a conclusão limpa, sem pedir ao modelo que instale software. As capturas ficam fora
+da pasta de trabalho, em `missions/<id>/memory/validation-<tentativa>.png`.
 
 ## Modelos pequenos e erros
 

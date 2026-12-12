@@ -72,7 +72,7 @@ async def judge(
     wanted = "\n".join(f"[{c.id}] {c.description}" for c in criteria)
     prompt = (
         "Judge each criterion against the files of a finished piece of work. A criterion passes "
-        "only if the files show it is met; give a short reason for each.\n\n"
+        "only if the files show it is met; give a reason in each criterion’s language.\n\n"
         f"{wanted}\n\nFiles:\n" + "\n".join(files)
     )
     try:

@@ -19,14 +19,26 @@ from mcp import Client
 from pydantic import BaseModel
 
 from ..agent import server_parameters
+from .artifacts import capture
+from .checks import static_checks
 from .config import BACKENDS, EFFORTS, Backend, Effort, Settings
 from .durable import Db, DurableState, Message
-from .executor import repair_prompt, run_task, system_prompt, task_prompt
+from .executor import CLOSING, parse_delivery, repair_prompt, run_task, system_prompt, task_prompt
 from .inbox import InboxEvent
-from .llm import LLM, BackendError, ChatMessage, Reply, SchemaError, Usage, open_llm
+from .llm import (
+    LLM,
+    BackendError,
+    ChatMessage,
+    LMStudioLLM,
+    OllamaLLM,
+    Reply,
+    SchemaError,
+    Usage,
+    open_llm,
+)
 from .memory import Memory
 from .meter import Calibration, Meter
-from .models import TERMINAL, DeferredCall, Mission, Phase
+from .models import TERMINAL, DeferredCall, Delivery, Mission, Phase
 from .outbox import FINAL, Dispatcher, Policy
 from .planner import assess_scope, exchanges_from, make_plan
 from .prefs import Preferences
@@ -57,13 +69,19 @@ class Activity:
     doing: str
     started: float
     detail: str = ""
+    thinking: str = ""
+
     model_since: float | None = None
     tokens: int = 0
     calls: int = 0
 
+    def preview(self, text: str) -> None:
+        self.thinking = text
+
     def view(self, now: float) -> dict[str, object]:
         return {
             "doing": self.doing,
+            "thinking": self.thinking,
             "detail": self.detail,
             "model_seconds": round(now - self.model_since, 1) if self.model_since else None,
         }
@@ -88,11 +106,16 @@ class Observed:
         activity = self.harness.activity.get(self.mission.id)
         if activity is not None:
             activity.model_since = time.time()
+            if isinstance(self.inner, (OllamaLLM, LMStudioLLM)):
+                self.inner.preview = activity.preview
         try:
             reply = await self.inner.chat(messages, tools=tools, schema=schema, effort=effort)
         finally:
             if activity is not None:
                 activity.model_since = None
+                activity.thinking = ""
+                if isinstance(self.inner, (OllamaLLM, LMStudioLLM)):
+                    self.inner.preview = None
         if activity is not None:
             activity.tokens += reply.usage.prompt_tokens + reply.usage.completion_tokens
             activity.calls += 1
@@ -368,6 +391,21 @@ class Harness:
                 payload={"feedback": feedback},
             )
         )
+
+    async def delete(self, mission_id: str) -> None:
+        def remove() -> None:
+            mission = self.get(mission_id)
+            if mission.phase not in TERMINAL and mission.phase not in {
+                "clarifying",
+                "awaiting_approval",
+            }:
+                raise Rejected("Pare a missão antes de excluir.")
+            self.store.delete(mission_id)
+
+        self.get(mission_id)
+        if not await self.state.forget(mission_id, remove):
+            raise Rejected("Pare a missão antes de excluir.")
+        self.refresh_index()
 
     async def cancel(self, mission_id: str) -> None:
         mission = self.get(mission_id)
@@ -679,6 +717,40 @@ class Harness:
         self.log(mission, "approved", {"hash": pending.plan_hash})
         await self.execute(mission)
 
+    async def close_report(
+        self,
+        mission: Mission,
+        llm: LLM,
+        meter: Meter,
+        workspace: Workspace,
+        notes: list[str],
+        report: str,
+    ) -> Delivery | None:
+        """Reuse the last response or request one bounded, tool-free handoff."""
+        if delivery := parse_delivery(report):
+            return delivery
+        if meter.exceeded():
+            return None
+        self.doing(mission, "Preparando o resumo final")
+        prompt = (
+            f"Mission: {mission.text}\nFiles: {workspace.listing()[:40]}\n"
+            f"Task notes: {notes[-8:]}\nFinal response: {report[:4000]}"
+        )
+        try:
+            reply = await llm.chat(
+                [
+                    ChatMessage(role="system", content=CLOSING),
+                    ChatMessage(role="user", content=prompt),
+                ],
+                schema=Delivery,
+                effort=mission.effort,
+            )
+            meter.add_usage(reply.usage)
+            return parse_delivery(reply.message.content)
+        except (BackendError, ValueError):
+            log.warning("No structured closing report for %s", mission.id)
+            return None
+
     async def execute(self, mission: Mission) -> None:
         plan = mission.plan
         if plan is None or mission.approved_hash != plan.digest():
@@ -754,13 +826,30 @@ class Harness:
                 verdict = await validate(
                     plan, workspace, toolbox.inspected, llm, mission.effort, attempt
                 )
+                if mission.id in self.cancel_flags:
+                    raise Cancelled
+                self.doing(mission, "Finalizando a validação")
+                await asyncio.to_thread(static_checks, workspace, verdict)
+                await capture(workspace, self.store.memory_path(mission.id), verdict)
+                if mission.id in self.cancel_flags:
+                    raise Cancelled
+                if verdict.passed and not stopped:
+                    mission.delivery = await self.close_report(
+                        mission, llm, meter, workspace, notes, outcome.report
+                    )
+                if mission.id in self.cancel_flags:
+                    raise Cancelled
                 mission.validations.append(verdict)
                 mission.usage = meter.snapshot()
                 self.store.save(mission)
                 emit("validation", verdict.model_dump(mode="json"))
                 if verdict.passed:
                     break
-                if stopped or attempt > settings.validation_retries:
+                if (
+                    stopped
+                    or any(r.unverified for r in verdict.results)
+                    or attempt > settings.validation_retries
+                ):
                     break
                 await self.move(mission, "executing")  # specific failures go back, once per retry
                 emit("repair_start", {"attempt": attempt, "failed": len(verdict.failures())})
@@ -801,6 +890,10 @@ class Harness:
                 else "Alguns critérios de conclusão continuaram sem cumprir depois das correções."
             )
         )
+        if any(r.unverified for r in final.results):
+            reason = "Algumas verificações não puderam ser executadas."
+        if final.screenshot == "":
+            reason = "Não foi possível executar a validação no navegador."
         await self.finish(mission, "done" if final.passed else "failed", reason)
 
     def observe_run(self, meter: Meter) -> None:
@@ -836,4 +929,4 @@ class Harness:
         return activity.doing if activity is not None else ""
 
     def busy_with_other(self, mission: Mission) -> bool:
-        return any(other != mission.id for other in self.live)
+        return any(other != mission.id for other in self.activity)
