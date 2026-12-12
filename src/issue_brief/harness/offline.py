@@ -172,7 +172,15 @@ class OfflineLLM:
                     f"- #{c.issue_id} ({c.priority}): {c.summary}" for c in report.recommendations
                 ]
                 return call("write_file", path="brief.md", content="\n".join(lines) + "\n")
-            return done("Wrote brief.md.")
+            return done(
+                json.dumps(
+                    {
+                        "built": "Ranked open issues and wrote an evidence-backed brief.",
+                        "usage": "Read brief.md or open report.json for the data.",
+                        "notes": "Based only on the supplied issue snapshot.",
+                    }
+                )
+            )
         if not results:
             return call("list_issues")
         entries = json.loads(payload(results[0]))["issues"]

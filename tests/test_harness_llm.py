@@ -248,3 +248,54 @@ def test_estimates_use_measured_speed(tmp_path) -> None:  # type: ignore[no-unty
     store.observe([Usage(prompt_tokens=100, completion_tokens=200, seconds=4.0)])
     assert Calibration(tmp_path / "c.json").tps == pytest.approx(50.0, rel=0.01)
     assert estimate(tasks, 1500, Calibration(tmp_path / "c.json")).basis == "measured"
+
+
+@pytest.mark.parametrize("ollama", [True, False])
+def test_live_reasoning_and_complete_tool_calls(ollama: bool) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["stream"]
+        if ollama:
+            rows = [
+                {"message": {"thinking": "one"}, "done": False},
+                {"message": {"thinking": " two"}, "done": False},
+                {
+                    "message": {"tool_calls": [{"function": {"name": "t", "arguments": {"x": 1}}}]},
+                    "done": False,
+                },
+                {"done": True, "eval_count": 7},
+            ]
+            return httpx.Response(200, text="\n".join(map(json.dumps, rows)))
+        chunks = [
+            {"reasoning_content": "one"},
+            {"reasoning": " two"},
+            {
+                "tool_calls": [
+                    {"index": 0, "id": "abc", "function": {"name": "t", "arguments": '{"x":'}}
+                ]
+            },
+            {"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]},
+        ]
+        stream = ["data: " + json.dumps({"choices": [{"delta": d}]}) for d in chunks]
+        stream += ['data: {"choices":[], "usage":{"completion_tokens":7}}', "data: [DONE]"]
+        return httpx.Response(200, text="\n\n".join(stream))
+
+    llm = (OllamaLLM if ollama else LMStudioLLM)(
+        client(httpx.MockTransport(handler)), "http://localhost:8080", "local"
+    )
+    llm.preview = seen.append
+    reply = run(llm.chat([], tools=TOOLS))
+    assert seen == ["one", "one two"] and reply.thinking == "one two"
+    assert reply.usage.completion_tokens == 7
+    assert reply.message.tool_calls[0].arguments == {"x": 1}
+
+
+def test_truncated_stream_never_releases_a_tool_call() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text='{"message":{"content":"partial"},"done":false}')
+
+    llm = OllamaLLM(client(httpx.MockTransport(handler)), "http://localhost:8080", "local")
+    llm.preview = lambda text: None
+    with pytest.raises(BackendError, match="Incomplete"):
+        run(llm.chat([]))

@@ -4,15 +4,33 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .config import Effort
-from .llm import LLM, ChatMessage
+from .llm import LLM, ChatMessage, extract_json
 from .meter import Meter
-from .models import Mission, Plan, Task, ValidationResult
+from .models import Delivery, Mission, Plan, Task, ValidationResult
 from .skills import catalogue
 from .tools import Toolbox
 
 Emit = Callable[[str, dict[str, object]], None]
 MAX_PARALLEL_CALLS = 8
 NOTE_CHARS = 500
+CLOSING = (
+    "After completing the work, use your last reply (without tools) to report on the entire "
+    "mission in its original language. Return JSON with three plain text fields: "
+    "built (what you delivered), usage (entry point, actual commands or controls), "
+    "notes (notable decisions, limitations or untested behavior). Use only observed facts. "
+    "Do not claim validation passed. For web projects describe controls, not server setup, "
+    "which the UI supplies. Do not recommend file://."
+)
+
+
+def parse_delivery(text: str) -> Delivery | None:
+    try:
+        delivery = Delivery.model_validate_json(extract_json(text))
+    except ValueError:
+        return None
+    return delivery if delivery.built.strip() and delivery.usage.strip() else None
+
+
 SPENDING = (
     "Use the time and tokens the work needs. The estimate is a guide for planning, not a "
     "deadline, and a complete result is worth more than a fast one; if the work is finished "
@@ -27,6 +45,7 @@ SPENDING = (
 @dataclass
 class TaskOutcome:
     summary: str
+    report: str = ""
     stopped: str | None = None  # why a backstop or a cancellation ended the task
 
 
@@ -35,6 +54,7 @@ def system_prompt(mission: Mission, plan: Plan, context: str = "") -> str:
     est, lim = plan.estimates, plan.limits
     prompt = (
         "You carry out one mission inside a private workspace folder, using the tools provided.\n\n"
+        "Use the mission’s language for summaries and user-facing text.\n"
         f"Mission: {mission.text}\nGoal: {plan.goal}\n"
         + (("Assumptions: " + "; ".join(plan.assumptions) + "\n") if plan.assumptions else "")
         + "\nThe workspace is the only place you can read or write; the tools refuse any other "
@@ -67,6 +87,8 @@ def task_prompt(plan: Plan, task: Task, files: list[str], notes: list[str]) -> s
     if notes:
         lines += ["Earlier tasks reported:", *[f"- {note}" for note in notes]]
     lines.append("Workspace now: " + (", ".join(files[:40]) if files else "(empty)"))
+    if task.id == plan.tasks[-1].id:
+        lines.append(CLOSING)
     return "\n".join(lines)
 
 
@@ -105,7 +127,10 @@ async def run_task(
         meter.add_usage(reply.usage)
         message = reply.message
         if not message.tool_calls:
-            return TaskOutcome(message.content.strip()[:NOTE_CHARS] or "done")
+            text = message.content.strip()
+            delivery = parse_delivery(text)
+            note = delivery.built if delivery else text
+            return TaskOutcome(note[:NOTE_CHARS] or "done", report=text[:6000])
         calls = message.tool_calls[:MAX_PARALLEL_CALLS]
         messages.append(message.model_copy(update={"tool_calls": calls}))
         for call in calls:

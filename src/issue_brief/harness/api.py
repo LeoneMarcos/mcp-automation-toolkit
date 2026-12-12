@@ -1,8 +1,11 @@
 """Local web UI and JSON API for the harness. Loopback only; same FastAPI stack as triage."""
 
+import asyncio
+import hmac
 import logging
 import os
 import secrets
+import subprocess
 import time
 from contextlib import asynccontextmanager
 from importlib import resources
@@ -18,6 +21,7 @@ from pydantic import Field
 
 from ..api import create_app, source_from_env
 from ..domain import StrictModel
+from .artifacts import HEADERS, POLICY, artifact, open_folder
 from .config import Backend, Effort, Settings
 from .llm import BackendError, installed_models
 from .mission import Harness, Rejected
@@ -32,7 +36,7 @@ MAX_SCHEDULES = 20
 PAGE_POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
     "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
-    "frame-ancestors 'none'"
+    "frame-src 'self'; frame-ancestors 'none'"
 )
 
 
@@ -113,6 +117,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
 
     static = {
         "app.css": "text/css",
+        "i18n.js": "text/javascript",
         "app.js": "text/javascript",
         "theme.js": "text/javascript",
         "icons.svg": "image/svg+xml",
@@ -250,6 +255,14 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
             raise guarded(error) from None
         return harness.view(mission)
 
+    @app.delete("/harness/missions/{mid}", dependencies=write)
+    async def delete_mission(mid: str) -> dict[str, str]:
+        try:
+            await harness.delete(mission_id(mid))
+        except Rejected as error:
+            raise guarded(error) from None
+        return {"status": "deleted"}
+
     @app.get("/harness/missions/{mid}", dependencies=read)
     async def show(mid: str) -> dict[str, object]:
         try:
@@ -292,6 +305,65 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     def workspace_of(mid: str) -> Workspace:
         mission_id(mid)
         return Workspace(harness.workspace_dir(harness.get(mid)))
+
+    @app.post("/harness/missions/{mid}/open-folder", dependencies=write)
+    async def launch_folder(mid: str) -> dict[str, str]:
+        try:
+            folder = harness.workspace_dir(harness.get(mission_id(mid)))
+            await asyncio.to_thread(open_folder, folder)
+        except Rejected as error:
+            raise guarded(error) from None
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(409, "Não foi possível abrir a pasta.") from None
+        return {"status": "opened"}
+
+    def preview_key(mid: str) -> str:
+        return hmac.digest(token.encode(), f"preview:{mission_id(mid)}".encode(), "sha256").hex()
+
+    @app.get("/harness/missions/{mid}/preview-key", dependencies=write)
+    async def issue_preview_key(mid: str) -> dict[str, str]:
+        return {"key": preview_key(mid)}
+
+    @app.get("/harness/missions/{mid}/preview/{key}/{path:path}", dependencies=read)
+    async def preview(mid: str, key: str, path: str, request: Request) -> Response:
+        # Opaque-origin frames need CORS for ES modules and JSON. Scope that access to a
+        # single mission with a read-only capability, never the writer token.
+        if not secrets.compare_digest(preview_key(mid).encode(), key.encode()):
+            raise HTTPException(403)
+        try:
+            mission = harness.get(mid)
+        except Rejected as error:
+            raise guarded(error) from None
+        if not mission.approved_hash or mission.phase not in {"done", "failed", "cancelled"}:
+            raise HTTPException(409)
+        try:
+            data, mime = artifact(workspace_of(mid), path)
+        except (Rejected, OSError, WorkspaceError):
+            raise HTTPException(404, "Unavailable preview.") from None
+        if mime == "text/html" and request.headers.get("sec-fetch-dest") != "iframe":
+            raise HTTPException(403, "Frame required.")
+        host = request.url.hostname
+        authority = "[::1]" if host == "::1" else host
+        port = f":{request.url.port}" if request.url.port else ""
+        root = f"{request.url.scheme}://{authority}{port}/harness/missions/{mid}/preview/{key}/"
+        headers = {**HEADERS, "Content-Security-Policy": POLICY.format(root=root)}
+        return Response(data, media_type=mime, headers=headers)
+
+    @app.get("/harness/missions/{mid}/screenshot", dependencies=read)
+    async def screenshot(mid: str, attempt: int | None = None) -> Response:
+        try:
+            mission = harness.get(mission_id(mid))
+            if not mission.validations:
+                raise HTTPException(404)
+            target = mission.validations[-1].attempt if attempt is None else attempt
+            if not any(v.attempt == target and v.screenshot for v in mission.validations):
+                raise HTTPException(404)
+            path = harness.store.memory_path(mid) / f"validation-{target}.png"
+            if path.is_symlink():
+                raise HTTPException(404)
+            return Response(path.read_bytes(), media_type="image/png", headers=HEADERS)
+        except (Rejected, OSError):
+            raise HTTPException(404) from None
 
     @app.get("/harness/missions/{mid}/files", dependencies=read)
     async def files(mid: str) -> dict[str, object]:

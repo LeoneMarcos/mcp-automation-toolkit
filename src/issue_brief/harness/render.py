@@ -1,0 +1,63 @@
+"""Optional screenshot subprocess. No file://, server token, network or persistent profile."""
+
+import base64
+import json
+import sys
+from importlib import import_module
+from typing import Any
+from urllib.parse import quote, unquote, urlsplit
+
+
+def main() -> None:
+    bundle = json.load(sys.stdin.buffer)
+    root = "https://preview.invalid/"
+    url = root + quote(bundle["entry"])
+    policy = sys.argv[1].format(root=root)
+    errors: list[str] = []
+
+    def record(text: str) -> None:
+        item = text.replace(root, "")[:350]
+        if item not in errors and len(errors) < 12:
+            errors.append(item)
+
+    def serve(route: Any) -> None:
+        request = route.request
+        path = unquote(urlsplit(request.url).path[1:])
+        if not request.url.startswith(root) or request.method != "GET":
+            route.abort()
+            return
+        if path not in bundle["files"]:
+            record(f"404 · {path}")
+            route.fulfill(status=404, body="", headers={"Access-Control-Allow-Origin": "null"})
+            return
+        mime, encoded = bundle["files"][path]
+        route.fulfill(
+            body=base64.b64decode(encoded),
+            content_type=mime,
+            headers={"Content-Security-Policy": policy, "Access-Control-Allow-Origin": "null"},
+        )
+
+    with import_module("playwright.sync_api").sync_playwright() as playwright:
+        browser = playwright.chromium.launch(chromium_sandbox=True, timeout=8000)
+        try:
+            page = browser.new_page(
+                viewport={"width": 1280, "height": 720},
+                offline=True,
+                service_workers="block",
+                accept_downloads=False,
+            )
+            page.set_default_timeout(4000)
+            page.on("pageerror", lambda err: record(f"{err.name}: {err.message}"))
+            page.on("console", lambda msg: record(msg.text) if msg.type == "error" else None)
+            page.on("requestfailed", lambda req: record(f"{req.failure} · {req.url}"))
+            page.route("**/*", serve)
+            page.goto(url, wait_until="load")
+            page.wait_for_timeout(1200)  # allow a canvas game to paint its first frames
+            png = page.screenshot(type="png", animations="disabled")
+            print(json.dumps({"image": base64.b64encode(png).decode("ascii"), "errors": errors}))
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

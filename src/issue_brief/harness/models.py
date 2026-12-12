@@ -318,6 +318,7 @@ class Plan(StrictModel):
 
 # --- Phase 4: validation ----------------------------------------------------------------------
 class CriterionResult(StrictModel):
+    unverified: bool = False
     id: str
     kind: str
     description: str
@@ -326,6 +327,7 @@ class CriterionResult(StrictModel):
 
 
 class ValidationResult(StrictModel):
+    screenshot: str | None = None  # HTML path, empty on failure, None if inapplicable
     attempt: int
     passed: bool
     results: list[CriterionResult]
@@ -374,7 +376,14 @@ class DeferredCall(StrictModel):
     requested_at: float
 
 
+class Delivery(StrictModel):
+    built: Annotated[str, Field(min_length=1, max_length=2000)]
+    usage: Annotated[str, Field(min_length=1, max_length=2000)]
+    notes: Annotated[str, Field(max_length=1500)]
+
+
 class Mission(StrictModel):
+    delivery: Delivery | None = None
     id: str
     text: str
     created_at: float

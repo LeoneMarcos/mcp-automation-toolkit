@@ -13,16 +13,19 @@ const S = {
   nodes: new Map(), open: {}, files: {}, revising: false, busy: false, seen: 0, clock: null,
 };
 
-const BACKENDS = { offline: "Offline (teste)", ollama: "Ollama", lmstudio: "LM Studio" };
-const EFFORTS = { low: "Baixo", medium: "Médio", high: "Alto" };
+let BACKENDS, EFFORTS, PHASE;
+function labels() {
+  BACKENDS = { offline: T("Offline (test)"), ollama: "Ollama", lmstudio: "LM Studio" };
+  EFFORTS = { low: T("Low"), medium: T("Medium"), high: T("High") };
+  PHASE = {
+    scoping: T("Assessing scope"), clarifying: T("Waiting for answers"), planning: T("Building the plan"),
+    awaiting_approval: T("Awaiting approval"), executing: T("Executing"), validating: T("Validating"),
+    done: T("Completed"), failed: T("Failed"), cancelled: T("Cancelled"),
+  };
+}
+labels();
 const TERMINAL = ["done", "failed", "cancelled"];
 const WORKING = ["scoping", "planning", "executing", "validating"];
-const PHASE = {
-  scoping: "Avaliando o escopo", clarifying: "Esperando suas respostas", planning: "Montando o plano",
-  awaiting_approval: "Esperando sua aprovação", executing: "Executando", validating: "Validando",
-  done: "Concluída", failed: "Não concluída", cancelled: "Cancelada",
-};
-
 // ---- small DOM helpers ------------------------------------------------------------------------
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -57,18 +60,18 @@ function fmt(s) {
   if (s < 3600) return Math.floor(s / 60) + "min " + String(s % 60).padStart(2, "0") + "s";
   return Math.floor(s / 3600) + "h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "min";
 }
-const num = (n) => Math.round(n || 0).toLocaleString("pt-BR");
+const num = (n) => Math.round(n || 0).toLocaleString(locale);
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
 
 // ---- server calls -----------------------------------------------------------------------------
 // Errors come back as one short sentence. A validation dump from the server is never shown.
 function friendly(status, data) {
   const d = data && data.detail;
-  if (typeof d === "string" && d) return d;
-  if (Array.isArray(d)) return "Algum campo está fora do formato esperado. Confira o texto e tente de novo.";
-  if (status === 403) return "Acesso recusado. Recarregue a página.";
-  if (status >= 500) return "O harness encontrou um erro. O detalhe está no log do servidor.";
-  return "Não deu certo. Tente de novo.";
+  if (typeof d === "string" && d && status !== 403) return serverMessage(d);
+  if (Array.isArray(d)) return T("Check the fields and try again.");
+  if (status === 403) return T("Access denied. Reload the page.");
+  if (status >= 500) return T("Harness error. Check the server log for details.");
+  return T("Something went wrong. Try again.");
 }
 async function api(path, method = "GET", body, raw = false) {
   let r;
@@ -79,7 +82,7 @@ async function api(path, method = "GET", body, raw = false) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new Error("Sem conexão com o harness. Ele está rodando?");
+    throw new Error(T("Cannot connect to My Harness. Is it running?"));
   }
   const text = await r.text();
   if (raw && r.ok) return text;
@@ -104,7 +107,7 @@ function choice() {
   return { backend: chosen("backend"), model: $("model").value.trim(), effort: chosen("effort") };
 }
 function modelText(backend, model) {
-  return backend === "offline" ? BACKENDS.offline : model || BACKENDS[backend] + " (padrão)";
+  return backend === "offline" ? BACKENDS.offline : model || BACKENDS[backend] + T(" (default)");
 }
 function shortPath(p) {
   const parts = String(p).split(/[\\/]+/).filter(Boolean);
@@ -122,23 +125,24 @@ async function pickBackend(backend) {
 async function loadModels() {
   const backend = chosen("backend"), list = $("models"), note = $("backendNote");
   list.replaceChildren(); note.textContent = "";
-  if (backend === "offline") { note.textContent = "Modelo de teste embutido: não precisa de servidor."; return; }
-  note.textContent = "Procurando modelos…";
+  if (backend === "offline") { note.textContent = T("Built-in test model. No server needed."); return; }
+  note.textContent = T("Looking for models…");
   try {
     const r = await api("/models/" + backend);
+    if (backend !== chosen("backend")) return;
     for (const m of r.models) list.append(h("option", { value: m }));
-    note.textContent = r.error ? "Não encontrei o servidor do " + BACKENDS[backend] + ". Ele está aberto?"
-      : plural(r.models.length, "modelo instalado", "modelos instalados") + ". Digite ou escolha.";
+    note.textContent = r.error ? T("Cannot reach ") + BACKENDS[backend] + T(". Is it running?")
+      : plural(r.models.length, T("installed model"), T("installed models")) + T(". Select one or type a name.");
   } catch (e) { note.textContent = e.message; }
 }
 
 function setBase(info) {
   S.base = info;
   $("base").value = info.base; $("base").removeAttribute("aria-invalid"); $("baseErr").textContent = "";
-  $("baseKind").textContent = info.is_default ? "Padrão" : "Personalizada";
+  $("baseKind").textContent = info.is_default ? T("Default") : T("Custom");
   $("baseReset").hidden = info.is_default;
-  $("baseHint").textContent = "Cada missão ganha a própria pasta: " + info.layout.replace("<id>", "‹id›") +
-    ". Cole o caminho completo; se não existir, ela é criada. Vale para as próximas missões.";
+  $("baseHint").textContent = T("Each mission gets its own folder at ") + info.layout.replace("<id>", "‹id›") +
+    T(". Enter an absolute path. Missing folders are created for future missions.");
   refreshComposer();
 }
 async function saveBase(path) {
@@ -177,37 +181,37 @@ function refreshComposer() {
   const md = mode(), m = S.mission, input = $("input"), fresh = md === "new";
   const backend = fresh ? chosen("backend") : m.backend, model = fresh ? $("model").value.trim() : m.model;
   $("modelLabel").textContent = modelText(backend, model);
-  $("modelChip").title = fresh ? "Modelo e esforço · esforço " + EFFORTS[chosen("effort")].toLowerCase()
-    : "Definido no início desta missão: " + modelText(m.backend, m.model) + " · esforço " + EFFORTS[m.effort].toLowerCase();
+  $("modelChip").title = fresh ? T("Model and effort · ") + EFFORTS[chosen("effort")].toLowerCase()
+    : T("Set at mission start · ") + modelText(m.backend, m.model) + T(" · effort ") + EFFORTS[m.effort].toLowerCase();
   $("folderLabel").textContent = fresh ? shortPath(S.base.base) : shortPath(m.workspace);
-  $("folderChip").title = fresh ? "Pasta das missões: " + S.base.base : "Pasta desta missão: " + m.workspace;
+  $("folderChip").title = fresh ? T("Mission folders · ") + S.base.base : T("This mission’s folder · ") + m.workspace;
   $("modelChip").disabled = $("folderChip").disabled = !fresh;
   if (!fresh) { togglePop("modelPop", false); togglePop("folderPop", false); }
 
   input.disabled = md === "busy" || md === "answer";
   input.placeholder = {
-    new: m ? "Descreva uma nova missão…" : "Descreva a missão…",
-    revise: "Peça um ajuste no plano…",
-    answer: "Responda às perguntas no cartão acima",
-    busy: "O modelo está trabalhando…",
+    new: m ? T("Describe a new mission…") : T("Describe your mission…"),
+    revise: T("Request a change to the plan…"),
+    answer: T("Answer the questions above"),
+    busy: T("The model is working…"),
   }[md];
   $("send").hidden = md === "busy";
   $("stop").hidden = md !== "busy";
   $("send").disabled = S.busy || input.disabled || !input.value.trim();
-  $("send").setAttribute("aria-label", md === "revise" ? "Pedir ajuste no plano" : "Começar missão");
+  $("send").setAttribute("aria-label", md === "revise" ? T("Request plan changes") : T("Start mission"));
 
   const hint = $("composerHint"); hint.replaceChildren();
   if (md === "new") {
-    const change = h("button", { class: "cursor-pointer font-medium text-foreground underline-offset-2 hover:underline", type: "button", text: "Trocar pasta" });
+    const change = h("button", { class: "cursor-pointer font-medium text-foreground underline-offset-2 hover:underline", type: "button", text: T("Change folder") });
     change.onclick = (e) => { e.stopPropagation(); togglePop("folderPop", true); };
-    hint.append(h("span", { text: "Os arquivos vão para " + S.base.layout.replace("<id>", "‹id›") + " · " }), change);
+    hint.append(h("span", { text: T("Files go to ") + S.base.layout.replace("<id>", "‹id›") + " · " }), change);
     hint.title = S.base.layout;
   } else {
     hint.title = "";
     hint.textContent = {
-      revise: "Enter envia o pedido de ajuste. Para executar, use “Aprovar e executar” no plano.",
-      answer: "As respostas vão no cartão de perguntas, acima.",
-      busy: "Pode parar quando quiser: o que já foi feito fica na pasta da missão.",
+      revise: T("Enter sends feedback. Choose “Approve and run” on the plan to start."),
+      answer: T("Answer the questions in the card above."),
+      busy: T("You can stop anytime. Files already created stay in the mission folder."),
     }[md];
   }
 }
@@ -221,7 +225,7 @@ $("input").addEventListener("keydown", (e) => {
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("input").value.trim(), md = mode();
-  if (!text || S.busy || md === "busy" || md === "answer") return;
+  if ((S.mid && !S.mission) || !text || S.busy || md === "busy" || md === "answer") return;
   S.busy = true; refreshComposer();
   try {
     if (md === "revise") {
@@ -232,7 +236,7 @@ $("composer").addEventListener("submit", async (e) => {
       openMission(m.id);
     }
     $("input").value = ""; autosize();
-    poll();
+    if (md === "revise") poll();
   } catch (err) {
     toast(err.message);
   } finally {
@@ -251,6 +255,7 @@ let toastTimer = null;
 function toast(text) {
   const st = $("status");
   st.hidden = false;
+  $("thinkingTime").hidden = true;
   $("statusIcon").replaceChildren(icon("circle-alert", "text-destructive"));
   $("statusDoing").textContent = text; $("statusDetail").textContent = ""; $("statusDetail").dataset.base = ""; S.clock = null;
   clearTimeout(toastTimer);
@@ -272,7 +277,7 @@ function thoughts(list, open) {
   if (!list.length) return null;
   const d = h("details", { class: "group/t" },
     h("summary", { class: "flex cursor-pointer list-none items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground" },
-      icon("brain", "size-3.5"), h("span", { text: "Raciocínio do modelo" }), icon("chevron-down", "size-3.5 transition-transform group-open/t:rotate-180")),
+      icon("brain", "size-3.5"), h("span", { text: T("Model reasoning") }), icon("chevron-down", "size-3.5 transition-transform group-open/t:rotate-180")),
     h("div", { class: "mt-2 space-y-2" }, list.map((t) => h("p", { class: "thinking", text: t }))));
   d.open = !!open;
   return d;
@@ -287,7 +292,7 @@ const badge = (text, solid) => h("span", { class: "badge" + (solid ? " badge-sol
 function missionMeta(m) {
   return h("div", { class: "flex flex-wrap justify-end gap-x-3 gap-y-0.5 text-[12px] text-muted-foreground" },
     h("span", { class: "inline-flex items-center gap-1" }, icon("cpu", "size-3"),
-      h("span", { text: modelText(m.backend, m.model) + " · esforço " + EFFORTS[m.effort].toLowerCase() })),
+      h("span", { text: modelText(m.backend, m.model) + T(" · effort ") + EFFORTS[m.effort].toLowerCase() })),
     h("span", { class: "inline-flex min-w-0 items-center gap-1", title: m.workspace }, icon("folder", "size-3"),
       h("span", { class: "break-all", text: m.workspace })));
 }
@@ -295,15 +300,15 @@ function missionMeta(m) {
 function scopeMessage(summary, assumptions, thought, asking) {
   return agent(
     thoughts(thought),
-    h("p", { text: summary || "Entendi a missão." }),
+    h("p", { text: summary || T("I understand the mission.") }),
     assumptions && assumptions.length ? h("div", { class: "space-y-1" },
-      h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Vou assumir:" }),
+      h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Assumptions") }),
       h("ul", { class: "list-disc space-y-0.5 pl-5 text-sm text-muted-foreground" }, assumptions.map((a) => h("li", { text: a })))) : null,
-    h("p", { class: "text-sm text-muted-foreground", text: asking ? "Antes de planejar, preciso de umas respostas." : "Com isso já dá para planejar." }));
+    h("p", { class: "text-sm text-muted-foreground", text: asking ? T("I need a few details before planning.") : T("Ready to plan.") }));
 }
 
 function questionCard(questions, live) {
-  const card = h("div", { class: "chat-card" }, cardHead("info", "Perguntas", live ? badge("Esperando você", true) : badge("Respondidas")));
+  const card = h("div", { class: "chat-card" }, cardHead("info", T("Questions"), live ? badge(T("Your input needed"), true) : badge(T("Answered"))));
   const body = h("div", { class: "chat-card-body space-y-5" });
   if (!live) {
     body.append(h("ul", { class: "list-disc space-y-1 pl-5 text-sm text-muted-foreground" }, questions.map((q) => h("li", { text: q.text }))));
@@ -313,7 +318,7 @@ function questionCard(questions, live) {
   for (const q of questions) {
     const group = h("fieldset", { class: "space-y-2", "data-id": q.id }, h("legend", { class: "mb-2 text-sm font-medium", text: q.text }));
     const other = h("input", { class: "field", type: "text", maxlength: "500",
-      placeholder: q.options.length ? "Outra resposta" : "Sua resposta", "aria-label": "Resposta livre: " + q.text });
+      placeholder: q.options.length ? T("Another answer") : T("Your answer"), "aria-label": T("Free text answer · ") + q.text });
     for (const o of q.options) group.append(h("label", { class: "choice" }, h("input", { type: "radio", name: "q-" + q.id, value: o }), h("span", { text: o })));
     if (q.options.length) {
       const radio = h("input", { type: "radio", name: "q-" + q.id, value: "__other__", class: "sr-only", tabindex: "-1" });
@@ -323,13 +328,13 @@ function questionCard(questions, live) {
     group.append(other); body.append(group);
   }
   const err = h("p", { class: "error", role: "alert" });
-  const send = h("button", { class: "btn", type: "button" }, icon("arrow-up"), h("span", { text: "Enviar respostas" }));
+  const send = h("button", { class: "btn", type: "button" }, icon("arrow-up"), h("span", { text: T("Submit answers") }));
   send.onclick = async () => {
     const answers = {}; err.textContent = "";
     for (const q of body.querySelectorAll("fieldset[data-id]")) {
       const pick = q.querySelector("input[type=radio]:checked"), free = q.querySelector("input[type=text]");
       const value = pick && pick.value !== "__other__" ? pick.value : free.value.trim();
-      if (!value) { err.textContent = "Responda todas as perguntas."; free.focus(); return; }
+      if (!value) { err.textContent = T("Answer every question."); free.focus(); return; }
       answers[q.dataset.id] = value;
     }
     send.disabled = true;
@@ -347,19 +352,22 @@ function answersBubble(pairs) {
 
 function planCard(m, thought) {
   const p = m.plan, e = p.estimates, l = p.limits, live = m.phase === "awaiting_approval";
-  const state = live ? badge("Esperando sua aprovação", true) : m.approved_hash === m.plan_hash ? badge("Aprovado") : badge("Não aprovado");
+  const state = live ? badge(T("Awaiting approval"), true) : m.approved_hash === m.plan_hash ? badge(T("Approved")) : badge(T("Not approved"));
+  if (!live && m.approved_hash === m.plan_hash && ["executing", "validating"].includes(m.phase)) {
+    return agent(thoughts(thought), h("p", { class: "text-sm text-muted-foreground", text: p.goal }));
+  }
   const card = h("div", { class: "chat-card" },
-    cardHead("list-checks", "Plano", state, plural(e.task_count, "tarefa", "tarefas") + " · ≈ " + fmt(e.seconds) + " · ≈ " + num(e.tokens) + " tokens"));
+    cardHead("list-checks", T("Plan"), state, plural(e.task_count, T("task"), T("tasks")) + " · ≈ " + fmt(e.seconds) + " · ≈ " + num(e.tokens) + " tokens"));
   const per = Object.fromEntries(e.per_task.map((x) => [x.task_id, x]));
   const tasks = h("ol", { class: "space-y-3" }, p.tasks.map((t) => {
     const est = per[t.id];
     const more = [];
     if (t.subtasks.length) more.push(h("ul", { class: "list-disc space-y-0.5 pl-5" }, t.subtasks.map((s) => h("li", { text: s }))));
-    if (t.done_when.length) more.push(h("p", { text: "Pronta quando: " + t.done_when.join("; ") }));
-    if (t.why) more.push(h("p", { text: "Por quê: " + t.why }));
+    if (t.done_when.length) more.push(h("p", { text: T("Done when · ") + t.done_when.join("; ") }));
+    if (t.why) more.push(h("p", { text: T("Why · ") + t.why }));
     const det = more.length ? h("details", { class: "group/d mt-1" },
       h("summary", { class: "inline-flex cursor-pointer list-none items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground" },
-        h("span", { text: "Detalhes" }), icon("chevron-down", "size-3.5 transition-transform group-open/d:rotate-180")),
+        h("span", { text: T("Details") }), icon("chevron-down", "size-3.5 transition-transform group-open/d:rotate-180")),
       h("div", { class: "mt-1.5 space-y-1 text-[13px] text-muted-foreground" }, more)) : null;
     return h("li", { class: "flex gap-3" },
       h("span", { class: "mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border font-mono text-[11px] text-muted-foreground", text: String(t.id) }),
@@ -370,21 +378,21 @@ function planCard(m, thought) {
         h("p", { class: "text-sm text-muted-foreground", text: t.objective }), det));
   }));
   const body = h("div", { class: "chat-card-body space-y-5" },
-    h("div", { class: "space-y-1" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Objetivo" }), h("p", { class: "font-medium", text: p.goal })),
-    p.assumptions.length ? h("p", { class: "text-[13px] text-muted-foreground", text: "Premissas: " + p.assumptions.join(" · ") }) : null,
+    h("div", { class: "space-y-1" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Goal") }), h("p", { class: "font-medium", text: p.goal })),
+    p.assumptions.length ? h("p", { class: "text-[13px] text-muted-foreground", text: T("Assumptions · ") + p.assumptions.join(" · ") }) : null,
     tasks,
     h("div", { class: "space-y-2 rounded-lg bg-muted/60 px-3.5 py-3" },
-      h("p", { class: "text-[13px] font-medium", text: "Como vou saber que terminou" }),
+      h("p", { class: "text-[13px] font-medium", text: T("Completion criteria") }),
       h("ul", { class: "space-y-1" }, p.criteria.map((c) => h("li", { class: "flex gap-2 text-sm" }, icon("check", "mt-[3px] size-3.5 text-muted-foreground"),
         h("span", { class: "min-w-0" }, c.description, c.path ? h("span", { class: "ml-1.5 font-mono text-[12px] break-all text-muted-foreground", text: c.path }) : null))))),
-    h("p", { class: "text-[12px] text-muted-foreground", text: "Limites de segurança: " + fmt(l.seconds) + " · " + num(l.tokens) + " tokens · " +
-      l.tool_calls + " ações. Velocidade " + (e.basis === "measured" ? "medida nesta máquina" : "padrão") + ": " + e.tokens_per_second + " tokens/s." }));
+    h("p", { class: "text-[12px] text-muted-foreground", text: T("Safety limits · ") + fmt(l.seconds) + " · " + num(l.tokens) + " tokens · " +
+      l.tool_calls + T(" actions. Speed ") + (e.basis === "measured" ? T("measured on this machine") : T("default")) + ": " + e.tokens_per_second + " tokens/s." }));
   card.append(body);
   if (live) {
     const err = h("p", { class: "error basis-full", role: "alert" });
-    const approve = h("button", { class: "btn", type: "button" }, icon("check"), h("span", { text: "Aprovar e executar" }));
-    const ask = h("button", { class: "btn btn-outline", type: "button", "aria-expanded": String(S.revising) }, icon("pencil"), h("span", { text: "Pedir ajuste" }));
-    const cancel = h("button", { class: "btn btn-ghost sm:ml-auto", type: "button", text: "Cancelar missão" });
+    const approve = h("button", { class: "btn", type: "button" }, icon("check"), h("span", { text: T("Approve and run") }));
+    const ask = h("button", { class: "btn btn-outline", type: "button", "aria-expanded": String(S.revising) }, icon("pencil"), h("span", { text: T("Request changes") }));
+    const cancel = h("button", { class: "btn btn-ghost sm:ml-auto", type: "button", text: T("Cancel mission") });
     approve.onclick = async () => {
       approve.disabled = true; err.textContent = "";
       try { await api("/missions/" + S.mid + "/approve", "POST", { call_id: m.pending.id, plan_hash: m.pending.plan_hash }); poll(); }
@@ -395,9 +403,9 @@ function planCard(m, thought) {
       try { await api("/missions/" + S.mid + "/cancel", "POST"); poll(); } catch (x) { err.textContent = x.message; }
     };
     card.append(h("div", { class: "chat-card-foot" }, approve, ask, cancel, err));
-    if (S.revising) card.append(h("p", { class: "border-t px-4 py-2.5 text-[13px] text-muted-foreground", text: "Escreva no campo de mensagem o que mudar no plano e aperte Enter." }));
+    if (S.revising) card.append(h("p", { class: "border-t px-4 py-2.5 text-[13px] text-muted-foreground", text: T("Describe what to change in the message box and press Enter.") }));
   }
-  return agent(thoughts(thought), h("p", { text: live ? "Este é o plano. Nada roda antes do seu OK." : "O plano:" }), card);
+  return agent(thoughts(thought), h("p", { text: live ? T("Review the plan. Execution starts only after you approve.") : T("Mission plan") }), card);
 }
 
 function toolRow(d) {
@@ -406,27 +414,27 @@ function toolRow(d) {
     icon(d.ok ? "terminal" : "circle-x", "relative top-[2px] size-3.5 shrink-0"),
     h("span", { class: "min-w-0 break-all" }, h("span", { class: d.ok ? "font-medium text-foreground" : "font-medium", text: d.name }),
       args ? " " + (args.length > 140 ? args.slice(0, 140) + "…" : args) : "",
-      h("span", { class: "text-muted-foreground", text: " · " + (d.ok ? d.ms + " ms" : "falhou") })));
+      h("span", { class: "text-muted-foreground", text: " · " + (d.ok ? d.ms + " ms" : T("failed")) })));
 }
 function taskGroup(g, running) {
   const tools = g.entries.filter((x) => x.type === "tool").length;
   const stopped = g.end && g.end.stopped;
   const status = !g.end ? (running ? spinner("text-foreground") : icon("circle-pause", "text-muted-foreground"))
     : stopped ? icon("circle-alert", "text-destructive") : icon("circle-check", "text-foreground");
-  const label = g.kind === "repair" ? "Correção · tentativa " + g.attempt : "Tarefa " + g.task + (g.total ? " de " + g.total : "");
+  const label = g.kind === "repair" ? T("Repair · attempt ") + g.attempt : T("Task ") + g.task + (g.total ? T(" of ") + g.total : "");
   const details = h("details", { class: "group" });
   const summary = h("summary", {}, status,
     h("span", { class: "min-w-0 flex-1" },
       h("span", { class: "block text-[12px] text-muted-foreground", text: label }),
-      h("span", { class: "block truncate font-medium", text: g.kind === "repair" ? "Corrigindo " + plural(g.failed, "critério", "critérios") : g.title })),
-    h("span", { class: "meta shrink-0", text: plural(tools, "ação", "ações") }), icon("chevron-down", "chev"));
+      h("span", { class: "block truncate font-medium", text: g.kind === "repair" ? T("Fixing ") + plural(g.failed, T("criterion"), T("criteria")) : g.title })),
+    h("span", { class: "meta shrink-0", text: plural(tools, T("action"), T("actions")) }), icon("chevron-down", "chev"));
   summary.onclick = () => { S.open[g.key] = !details.open; };
   const body = h("div", { class: "group-body" });
   for (const x of g.entries) body.append(x.type === "tool" ? toolRow(x.d) : h("p", { class: "thinking", text: x.text }));
-  if (!g.entries.length && !g.end) body.append(h("p", { class: "text-[13px] text-muted-foreground", text: "Pensando no primeiro passo…" }));
+  if (!g.entries.length && !g.end) body.append(h("p", { class: "text-[13px] text-muted-foreground", text: T("Thinking through the first step…") }));
   if (g.end) {
     body.append(h("div", { class: "border-t pt-2 text-sm" + (stopped ? " text-destructive" : "") },
-      h("span", { class: "font-medium", text: stopped ? "Parou: " : "Resultado: " }), stopped ? String(stopped) : g.end.summary));
+      h("span", { class: "font-medium", text: stopped ? T("Stopped · ") : T("Result · ") }), stopped ? stopReason(String(stopped)) : g.end.summary));
   }
   details.append(summary, body);
   details.open = S.open[g.key] ?? !g.end;
@@ -436,59 +444,124 @@ function taskGroup(g, running) {
 function validationCard(v, last) {
   const passed = v.results.filter((r) => r.passed).length;
   const card = h("div", { class: "chat-card" },
-    cardHead("shield-check", v.attempt > 1 ? "Validação · tentativa " + v.attempt : "Validação", badge(v.passed ? "Aprovada" : "Reprovada", v.passed),
-      passed + " de " + v.results.length + " critérios"),
+    cardHead("shield-check", v.attempt > 1 ? T("Validation · attempt ") + v.attempt : T("Validation"), badge(v.passed ? T("Passed") : T("Failed checks"), v.passed),
+      passed + T(" of ") + v.results.length + T(" criteria")),
     h("ul", { class: "chat-card-body space-y-2.5" }, v.results.map((r) => h("li", { class: "flex gap-2.5" },
-      icon(r.passed ? "circle-check" : "circle-x", "mt-[3px] " + (r.passed ? "text-foreground" : "text-destructive")),
-      h("div", { class: "min-w-0 text-sm" }, h("p", { class: "font-medium", text: r.description }), h("p", { class: "text-[13px] break-words text-muted-foreground", text: r.detail }))))));
-  const text = v.passed ? "Conferi cada critério de conclusão." : last ? "Conferi os critérios: nem todos foram cumpridos." : "Alguns critérios falharam. Vou corrigir e conferir de novo.";
+      icon(r.unverified ? "circle-pause" : r.passed ? "circle-check" : "circle-x", "mt-[3px] " + (r.passed ? "text-foreground" : "text-destructive")),
+      h("div", { class: "min-w-0 text-sm" }, h("p", { class: "font-medium", text: r.kind === "browser_runtime" ? T("Browser startup") : r.kind === "static" ? T("Static check") + " · " + r.description : r.description }), h("p", { class: "whitespace-pre-wrap text-[13px] break-words " + (r.passed ? "text-muted-foreground" : "text-destructive"), text: (r.unverified ? T("Not verified") + " · " : "") + checkDetail(r) }))))));
+  if (v.screenshot) {
+    const src = "/harness/missions/" + S.mid + "/screenshot?attempt=" + v.attempt;
+    card.append(h("figure", { class: "border-t p-4" },
+      h("figcaption", { class: "mb-2 text-sm font-medium", text: T("Validation screenshot") + " · " + v.screenshot }),
+      h("a", { href: src, target: "_blank", rel: "noopener" },
+        h("img", { src, class: "aspect-video w-full rounded-lg border", alt: T("Validation screenshot") }))));
+  } else if (v.screenshot === "") {
+    card.append(h("p", { class: "border-t p-4 text-sm text-muted-foreground", text: T("Screenshot unavailable. Check Playwright and Chromium.") }));
+  }
+  const text = v.passed ? T("Checked every completion criterion.") : last ? T("Some criteria were not met.") : T("Some checks failed. I’ll make corrections and check again.");
   return agent(h("p", { text }), card);
+}
+
+function deliverySummary(m, host, files) {
+  const last = S.events.findLast(e => e.kind === "task_end" && !e.data.stopped);
+  const report = m.delivery;
+  const section = (title, text) => {
+    const part = h("section", { class: "space-y-1.5" },
+      h("h4", { class: "text-sm font-semibold", text: T(title) }));
+    if (text) part.append(h("p", { class: "whitespace-pre-wrap text-sm break-words", text }));
+    host.append(part);
+    return part;
+  };
+  host.replaceChildren();
+  const summary = last?.data.summary;
+  section("What was built", report?.built || (summary && summary !== "done" ? summary : m.plan?.goal));
+  const entry = webEntry(files);
+  const usage = section("How to use", report?.usage);
+  if (entry) {
+    const url = "http://127.0.0.1:8080/" + entry.split("/").map(encodeURIComponent).join("/");
+    usage.append(h("p", { class: "text-sm text-muted-foreground", text: T("Select Test below, or run this in the mission folder and open the local address.") }),
+      h("code", { class: "path block select-all", text: "python -m http.server 8080 --bind 127.0.0.1" }),
+      h("code", { class: "path block select-all", text: url }),
+      h("p", { class: "text-xs text-muted-foreground", text: T("Stop the server with Ctrl+C.") }));
+  } else if (!report?.usage) {
+    usage.append(h("p", { class: "text-sm", text: T("Choose a file below or open the mission folder.") }));
+  }
+  if (report?.notes) section("Notes and limitations", report.notes);
+}
+function webEntry(files) {
+  return files.filter(f => /\.html?$/i.test(f)).sort((a, b) =>
+    Number(!/(^|\/)index\.html$/i.test(a)) - Number(!/(^|\/)index\.html$/i.test(b))
+    || a.split("/").length - b.split("/").length)[0];
 }
 
 function finalCard(m) {
   const done = m.phase === "done", failed = m.phase === "failed";
   const ic = done ? "circle-check" : failed ? "circle-x" : "ban";
-  const title = done ? "Missão concluída" : failed ? "Missão não concluída" : "Missão cancelada";
+  const title = done ? T("Mission completed") : failed ? T("Mission failed") : T("Mission cancelled");
   const t = m.totals || {};
   const card = h("div", { class: "chat-card" }, cardHead(ic, title, null, fmt(t.seconds) + " · " + num(t.tokens) + " tokens"));
   const body = h("div", { class: "chat-card-body space-y-4" });
-  if (done) body.append(h("p", { class: "text-sm", text: "Tudo o que o plano prometia foi conferido e está na pasta da missão." }));
+  const delivery = h("div", { class: "space-y-4 border-b pb-4" });
+  if (done) body.append(delivery);
   if (m.error) body.append(h("div", { class: "flex gap-2.5 rounded-lg border border-destructive/30 px-3.5 py-2.5 text-sm" },
-    icon("circle-alert", "mt-[3px] text-destructive"), h("p", { class: "min-w-0 break-words", text: m.error })));
-  else if (!done && !failed) body.append(h("p", { class: "text-sm text-muted-foreground", text: "Você parou a missão. O que já tinha sido feito continua na pasta." }));
+    icon("circle-alert", "mt-[3px] text-destructive"), h("p", { class: "min-w-0 break-words", text: serverMessage(m.error) })));
+  else if (!done && !failed) body.append(h("p", { class: "text-sm text-muted-foreground", text: T("You stopped this mission. Existing files remain in the folder.") }));
 
-  const files = h("div", { class: "flex flex-wrap gap-1.5" }, h("span", { class: "text-[13px] text-muted-foreground", text: "Carregando arquivos…" }));
-  loadFiles(m.id, files);
-  const copy = h("button", { class: "btn btn-ghost btn-sm shrink-0", type: "button" }, icon("copy"), h("span", { text: "Copiar" }));
+  const files = h("div", { class: "flex flex-wrap gap-1.5" }, h("span", { class: "text-[13px] text-muted-foreground", text: T("Loading files…") }));
+  const preview = h("div");
+  loadFiles(m, files, preview, delivery);
+  const launch = h("button", { class: "btn btn-outline btn-sm", type: "button" },
+    icon("folder-open"), T("Open folder"));
+  const launchError = h("p", { class: "error", role: "alert" });
+  launch.onclick = async () => {
+    launch.disabled = true; launchError.textContent = "";
+    try { await api("/missions/" + m.id + "/open-folder", "POST"); }
+    catch (e) { launchError.textContent = e.message; }
+    finally { launch.disabled = false; }
+  };
+  const copy = h("button", { class: "btn btn-ghost btn-sm shrink-0", type: "button" }, icon("copy"), h("span", { text: T("Copy") }));
   copy.onclick = async () => {
     const label = copy.querySelector("span");
-    try { await navigator.clipboard.writeText(m.workspace); label.textContent = "Copiado"; } catch { label.textContent = "Selecione e copie"; }
-    setTimeout(() => { label.textContent = "Copiar"; }, 1800);
+    try { await navigator.clipboard.writeText(m.workspace); label.textContent = T("Copied"); } catch { label.textContent = T("Select and copy"); }
+    setTimeout(() => { label.textContent = T("Copy"); }, 1800);
   };
   body.append(
-    h("div", { class: "space-y-2" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Arquivos" }), files),
-    h("div", { class: "space-y-1.5" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: "Pasta da missão" }),
-      h("div", { class: "flex items-start gap-2" }, h("code", { class: "path min-w-0 flex-1", text: m.workspace }), copy)),
-    h("p", { class: "text-[12px] text-muted-foreground", text: "Modelo: " + fmt(t.seconds) + " de trabalho · " + num(t.tokens) + " tokens · " + plural(t.calls || 0, "chamada", "chamadas") }));
-  const again = h("button", { class: "btn btn-outline btn-sm", type: "button" }, icon("message-square-plus"), h("span", { text: "Nova missão" }));
+    h("div", { class: "space-y-2" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Files") }), files, preview),
+    h("div", { class: "space-y-1.5" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Mission folder") }),
+      h("code", { class: "path block", text: m.workspace }),
+      h("div", { class: "flex flex-wrap gap-1" }, launch, copy), launchError),
+    h("p", { class: "text-[12px] text-muted-foreground", text: T("Model · ") + fmt(t.seconds) + T(" of work · ") + num(t.tokens) + " tokens · " + plural(t.calls || 0, T("call"), T("calls")) }));
+  const again = h("button", { class: "btn btn-outline btn-sm", type: "button" }, icon("message-square-plus"), h("span", { text: T("New mission") }));
   again.onclick = () => newMission();
-  card.append(body, h("div", { class: "chat-card-foot" }, again));
+  const elsewhere = h("button", { type: "button", class: "btn btn-ghost btn-sm" },
+    icon("folder"), T("New mission in another folder"));
+  elsewhere.onclick = (event) => { event.stopPropagation(); newMission(); togglePop("folderPop", true); };
+  card.append(body, h("div", { class: "chat-card-foot" }, again, elsewhere));
   return agent(card);
 }
-async function loadFiles(mid, box) {
+async function loadFiles(m, box, preview, delivery) {
+  const mid = m.id;
+  const scroller = $("scroller");
   try {
     const list = S.files[mid] || (S.files[mid] = (await api("/missions/" + mid + "/files")).files);
+    const stick = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
+    if (m.phase === "done") deliverySummary(m, delivery, list);
     box.replaceChildren();
-    if (!list.length) { box.append(h("span", { class: "text-[13px] text-muted-foreground", text: "A pasta está vazia." })); return; }
+    if (!list.length) { box.append(h("span", { class: "text-[13px] text-muted-foreground", text: T("This folder is empty.") })); return; }
+    const displayable = list.filter(f => /\.(html?|png|jpe?g|webp|gif|avif)$/i.test(f));
+    const first = webEntry(displayable) || displayable[0];
+    const key = first && m.approved_hash ? (await api("/missions/" + mid + "/preview-key")).key : null;
+    if (key) previewFile(mid, key, first, preview);
     for (const f of list) {
-      const b = h("button", { class: "btn btn-outline btn-sm max-w-full", type: "button", title: "Abrir " + f }, icon("file-text"), h("span", { class: "truncate font-mono text-[12px]", text: f }));
-      b.onclick = () => openFile(mid, f);
+      const b = h("button", { class: "btn btn-outline btn-sm max-w-full", type: "button", title: T("Open ") + f }, icon("file-text"), h("span", { class: "truncate font-mono text-[12px]", text: f }));
+      b.onclick = () => key && displayable.includes(f) ? previewFile(mid, key, f, preview) : openFile(mid, f);
       box.append(b);
     }
+    if (stick && box.isConnected) scroller.scrollTop = scroller.scrollHeight;
   } catch (e) { box.replaceChildren(h("span", { class: "text-[13px] text-muted-foreground", text: e.message })); }
 }
 async function openFile(mid, name) {
-  $("fileTitle").textContent = name; $("fileBody").textContent = "Carregando…"; $("fileDialog").showModal();
+  $("fileTitle").textContent = name; $("fileBody").textContent = T("Loading…"); $("fileDialog").showModal();
   try { $("fileBody").textContent = await api("/missions/" + mid + "/files/" + name.split("/").map(encodeURIComponent).join("/"), "GET", undefined, true); }
   catch (e) { $("fileBody").textContent = e.message; }
 }
@@ -497,7 +570,7 @@ $("fileDialog").addEventListener("click", (e) => { if (e.target === $("fileDialo
 
 function tail(m, thought) {
   const a = m.activity;
-  const text = a ? a.doing : m.queued ? "Na fila: outra missão está usando o modelo" : "Retomando…";
+  const text = a ? activityText(m) : m.queued ? T("Queued while another mission uses the model") : T("Resuming…");
   return agent(
     thought.length ? thoughts(thought.slice(-1), true) : null,
     h("div", { class: "flex items-center gap-2.5 text-sm text-muted-foreground" },
@@ -545,19 +618,19 @@ function items(m, events) {
       case "answers": add("a-" + e.n, "1", () => answersBubble(d.pairs || [])); break;
       case "revision": add("rev-" + e.n, "1", () => user(h("p", { text: d.feedback }))); break;
       case "retry":
-        add("r-" + e.n, "1", () => note("rotate-ccw", "O modelo respondeu o " + d.what + " fora do formato. Mandei os erros de volta e pedi de novo."));
+        add("r-" + e.n, "1", () => note("rotate-ccw", T("The model returned an invalid ") + T(d.what === "plano" ? "plan" : "scope") + T(". Retrying with feedback.")));
         break;
       case "plan": {
         sawPlan = true;
         const t = take();
         if (i === lastPlan && m.plan && d.hash === m.plan_hash) {
-          add("plan-" + d.hash, [m.phase, m.approved_hash, S.revising].join("|"), () => planCard(m, t));
+          add("plan-" + d.hash, [m.phase, m.approved_hash, m.pending?.id, S.revising].join("|"), () => planCard(m, t));
         } else {
-          add("plan-old-" + e.n, "1", () => note("list-checks", "Plano anterior (" + plural(d.tasks || 0, "tarefa", "tarefas") + "), substituído pelo ajuste."));
+          add("plan-old-" + e.n, "1", () => note("list-checks", T("Previous plan (") + plural(d.tasks || 0, T("task"), T("tasks")) + T("), superseded by the revision.")));
         }
         break;
       }
-      case "approved": legacy(); add("ok-" + e.n, "1", () => note("check", "Você aprovou o plano. Começando a execução.")); break;
+      case "approved": legacy(); add("ok-" + e.n, "1", () => note("check", T("Plan approved. Starting execution."))); break;
       case "task_start":
         legacy(); flush();
         group = { key: "t-" + e.n, kind: "task", task: d.task, title: d.title, total: m.plan ? m.plan.tasks.length : 0, entries: [], end: null };
@@ -567,7 +640,7 @@ function items(m, events) {
         group = { key: "fix-" + e.n, kind: "repair", attempt: d.attempt, failed: d.failed, entries: [], end: null };
         break;
       case "tool":
-        if (!group) group = { key: "t-" + e.n, kind: "task", task: "", title: "Ações", entries: [], end: null };
+        if (!group) group = { key: "t-" + e.n, kind: "task", task: "", title: T("Actions"), entries: [], end: null };
         group.entries.push({ type: "tool", d });
         break;
       case "thinking":
@@ -582,7 +655,7 @@ function items(m, events) {
         add("v-" + e.n, String(last), () => validationCard(d, last));
         break;
       }
-      case "recovered": add("rec-" + e.n, "1", () => note("rotate-ccw", "O harness reiniciou no meio do trabalho; a missão foi retomada.")); break;
+      case "recovered": add("rec-" + e.n, "1", () => note("rotate-ccw", T("My Harness restarted and resumed this mission."))); break;
       default: break; // phase changes, errors (in the final card), ignored redeliveries
     }
   });
@@ -618,37 +691,127 @@ function reconcile(host, list) {
   }
 }
 
+function activityText(m) {
+  const doing = m.activity?.doing || "";
+  const task = doing.match(/^Executando a tarefa (\d+) de (\d+): ([\s\S]*)/);
+  if (task) return T("Task ") + task[1] + T(" of ") + task[2] + " · " + task[3];
+  if (doing.startsWith("Corrigindo")) return T("Correcting failed checks");
+  if (doing.startsWith("O rascunho")) return T("Retrying with feedback");
+  if (doing.startsWith("Preparando o resumo")) return T("Writing the summary");
+  if (doing.startsWith("Finalizando")) return T("Finishing validation");
+  if (doing.startsWith("Preparando")) return T("Preparing workspace");
+  if (doing.startsWith("Refazendo")) return T("Revising plan");
+  if (doing.startsWith("Relendo")) return T("Reviewing answers");
+  return PHASE[m.phase];
+}
+
+function renderOverview(m) {
+  const box = $("overview");
+  box.hidden = !m?.plan || !["executing", "validating"].includes(m.phase);
+  if (box.hidden) { box.dataset.id = ""; return; }
+  const states = new Map();
+  for (const {kind, data} of S.events) {
+    if (kind === "approved") states.clear();
+    if (kind === "task_start") states.set(data.task, "Current");
+    if (kind === "task_end") states.set(data.task, data.stopped ? "Stopped" : "Done");
+  }
+  const tasks = m.plan.tasks;
+  const sig = JSON.stringify([locale, m.id, ...states]);
+  if (box.dataset.id === m.id && box.dataset.sig === sig) return;
+  if (box.dataset.id !== m.id) box.querySelector("details").open = true;
+  box.dataset.id = m.id; box.dataset.sig = sig;
+  const done = tasks.filter(t => states.get(t.id) === "Done").length;
+  $("progress").textContent = done + " / " + tasks.length;
+  const list = $("steps");
+  list.replaceChildren(...tasks.map(task => {
+    const state = states.get(task.id) || "Pending";
+    const current = state === "Current";
+    const symbol = state === "Done" ? icon("circle-check") : current ? spinner() :
+      h("span", { class: "grid size-4 place-items-center font-mono text-xs", text: task.id });
+    return h("li", { "aria-current": current ? "step" : null },
+      symbol, h("span", { class: "min-w-0 flex-1 break-words", text: task.title }),
+      h("span", { class: "text-xs", text: T(state) }));
+  }));
+  const current = list.querySelector("[aria-current]");
+  if (current) list.scrollTop = current.offsetTop - (list.clientHeight - current.clientHeight) / 2;
+}
+
+function confirmRemoval(m) {
+  const dialog = $("deleteDialog"), confirm = $("confirmDelete");
+  $("deleteTopic").textContent = m.text;
+  $("deleteError").textContent = "";
+  $("keep").onclick = () => dialog.close();
+  confirm.onclick = async () => {
+    confirm.disabled = true;
+    try {
+      await api("/missions/" + m.id, "DELETE");
+      delete S.files[m.id];
+      if (S.mid === m.id) newMission();
+      dialog.close(); loadList(); pollNotes();
+    } catch (e) { $("deleteError").textContent = e.message; }
+    finally { confirm.disabled = false; }
+  };
+  dialog.showModal();
+}
+
+function previewFile(mid, key, name, host) {
+  const src = "/harness/missions/" + mid + "/preview/" + key + "/" + name.split("/").map(encodeURIComponent).join("/");
+  const html = /\.html?$/i.test(name);
+  const media = html ? h("iframe", { src, sandbox: "allow-scripts", title: name,
+    referrerpolicy: "no-referrer", class: "w-full aspect-video rounded-lg border bg-white" })
+    : h("img", { src, alt: name, class: "max-h-80 mx-auto rounded-lg object-contain" });
+  const source = h("button", { class: "btn btn-ghost btn-sm", type: "button", text: T("View source"),
+    onclick: () => openFile(mid, name) });
+  const expand = h("button", { class: "btn btn-outline btn-sm", type: "button", text: html ? T("Test") : T("Expand"),
+    onclick: () => {
+      const dialog = $("artifactDialog");
+      $("artifactTitle").textContent = name;
+      $("largePreview").replaceChildren(media);
+      dialog.onclose = () => host.prepend(media);
+      dialog.showModal();
+    } });
+  host.replaceChildren(media, h("div", { class: "mt-2 flex items-center gap-1" },
+    h("span", { class: "mr-auto truncate font-mono text-xs text-muted-foreground", text: name }),
+    html && source, expand));
+}
+
 function render() {
   const m = S.mission, thread = $("thread"), scroller = $("scroller");
+  const stick = !thread.childElementCount || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
+  renderOverview(m);
   $("welcome").hidden = !!m; thread.hidden = !m;
-  $("title").textContent = m ? m.text.split("\n")[0] : "Nova missão";
+  $("title").textContent = m ? m.text.split("\n")[0] : T("New mission");
   document.title = m ? m.text.split("\n")[0].slice(0, 60) + " · My Harness" : "My Harness";
   const pb = $("phaseBadge"); pb.hidden = !m;
   if (m) { pb.textContent = PHASE[m.phase] || m.phase; pb.className = "badge max-sm:hidden" + (["clarifying", "awaiting_approval"].includes(m.phase) ? " badge-solid" : ""); }
   if (m) {
-    const stick = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
     reconcile(thread, items(m, S.events));
-    if (stick) scroller.scrollTop = scroller.scrollHeight;
+
   } else {
     thread.replaceChildren(); S.nodes.clear();
   }
   renderStatus(); refreshComposer(); markList();
+  if (m && stick) scroller.scrollTop = scroller.scrollHeight;
 }
 
 // ---- status line: running or stopped, what now, live time and tokens --------------------------
 function renderStatus() {
   const m = S.mission, st = $("status");
+  const preview = m?.activity?.thinking || "";
+  $("preview").hidden = !preview;
+  if ($("previewText").textContent !== preview) $("previewText").textContent = preview;
+  $("thinkingTime").hidden = true;
   st.hidden = !m; if (!m) return;
   const a = m.activity, sIcon = $("statusIcon");
   let ic, doing, detail = "";
   if (a) {
-    ic = spinner("size-4"); doing = a.doing; detail = a.detail || "";
-  } else if (m.phase === "clarifying") { ic = icon("circle-pause", "size-4"); doing = "Parado: esperando suas respostas"; }
-  else if (m.phase === "awaiting_approval") { ic = icon("circle-pause", "size-4"); doing = "Parado: esperando sua aprovação do plano"; }
-  else if (m.phase === "done") { ic = icon("circle-check", "size-4"); doing = "Concluída"; }
-  else if (m.phase === "failed") { ic = icon("circle-x", "size-4 text-destructive"); doing = "Parou sem concluir"; }
-  else if (m.phase === "cancelled") { ic = icon("ban", "size-4"); doing = "Cancelada"; }
-  else { ic = icon("hourglass", "size-4"); doing = m.queued ? "Na fila: outra missão está usando o modelo" : "Retomando…"; }
+    ic = spinner("size-4"); doing = activityText(m); detail = (a.detail || "").replace(/^usou /, T("Used "));
+  } else if (m.phase === "clarifying") { ic = icon("circle-pause", "size-4"); doing = T("Paused for your answers"); }
+  else if (m.phase === "awaiting_approval") { ic = icon("circle-pause", "size-4"); doing = T("Paused for plan approval"); }
+  else if (m.phase === "done") { ic = icon("circle-check", "size-4"); doing = T("Completed"); }
+  else if (m.phase === "failed") { ic = icon("circle-x", "size-4 text-destructive"); doing = T("Stopped before completion"); }
+  else if (m.phase === "cancelled") { ic = icon("ban", "size-4"); doing = T("Cancelled"); }
+  else { ic = icon("hourglass", "size-4"); doing = m.queued ? T("Queued while another mission uses the model") : T("Resuming…"); }
   sIcon.replaceChildren(ic);
   $("statusDoing").textContent = doing;
   $("statusDetail").dataset.base = detail;
@@ -660,9 +823,10 @@ function tick() {
   const live = c.totals.running ? (performance.now() - c.at) / 1000 : 0;
   $("countTime").textContent = fmt((c.totals.seconds || 0) + live);
   $("countTokens").textContent = num(c.totals.tokens) + " tokens";
-  $("countCalls").textContent = plural(c.totals.calls || 0, "chamada", "chamadas");
+  $("countCalls").textContent = plural(c.totals.calls || 0, T("call"), T("calls"));
   const parts = [];
-  if (c.model !== null && c.model !== undefined) parts.push("modelo respondendo há " + fmt(c.model + live));
+  $("thinkingTime").hidden = c.model == null;
+  if (c.model != null) $("thinkingTime").textContent = T("Thinking") + " · " + fmt(c.model + live) + " ·";
   if ($("statusDetail").dataset.base) parts.push($("statusDetail").dataset.base);
   $("statusDetail").textContent = parts.length ? " · " + parts.join(" · ") : "";
   $("status").title = $("statusDoing").textContent + $("statusDetail").textContent;
@@ -674,6 +838,9 @@ function openMission(id) {
   clearTimeout(S.timer);
   S.mid = id; S.mission = null; S.events = []; S.after = 0; S.nodes.clear(); S.open = {}; S.revising = false;
   $("thread").replaceChildren();
+  $("preview").open = false;
+  $("overview").hidden = $("preview").hidden = $("status").hidden = true;
+  $("send").disabled = true;
   history.replaceState(null, "", "?mission=" + encodeURIComponent(id));
   closeSide();
   poll();
@@ -686,13 +853,14 @@ function newMission() {
 }
 $("newMission").onclick = newMission;
 
+let pollVersion = 0;
 async function poll() {
   clearTimeout(S.timer);
-  const mid = S.mid; if (!mid) return;
+  const mid = S.mid, request = ++pollVersion; if (!mid) return;
   try {
     const m = await api("/missions/" + encodeURIComponent(mid));
     const ev = await api("/missions/" + encodeURIComponent(mid) + "/events?after=" + S.after);
-    if (mid !== S.mid) return; // another mission was opened meanwhile
+    if (request !== pollVersion || mid !== S.mid) return; // another mission was opened meanwhile
     S.events.push(...ev.events); S.after = ev.next;
     const changed = !S.mission || S.mission.phase !== m.phase;
     S.mission = m;
@@ -700,7 +868,8 @@ async function poll() {
     render();
     if (changed) loadList();
   } catch (e) {
-    if (!S.mission) { toast(e.message); return; }
+    if (request !== pollVersion || mid !== S.mid) return;
+    if (!S.mission) { newMission(); toast(e.message); return; }
   }
   const m = S.mission;
   if (m && !TERMINAL.includes(m.phase)) S.timer = setTimeout(poll, m.activity || WORKING.includes(m.phase) ? 1000 : 3000);
@@ -711,14 +880,19 @@ async function loadList() {
   try {
     const list = (await api("/missions")).slice(0, 30), box = $("missionList");
     box.replaceChildren();
-    if (!list.length) box.append(h("p", { class: "px-2.5 py-2 text-[13px] text-muted-foreground", text: "Nenhuma missão ainda." }));
+    if (!list.length) box.append(h("p", { class: "px-2.5 py-2 text-[13px] text-muted-foreground", text: T("No missions yet.") }));
     for (const m of list) {
       const ic = LIST_ICON[m.phase];
-      const b = h("button", { class: "side-item", type: "button", "data-id": m.id, title: (PHASE[m.phase] || m.phase) + ": " + m.text },
+      const b = h("button", { class: "side-item min-w-0 flex-1", type: "button", "data-id": m.id, title: (PHASE[m.phase] || m.phase) + ": " + m.text },
         ic ? icon(ic, "size-3.5 text-muted-foreground" + (m.phase === "failed" ? " text-destructive" : "")) : spinner("size-3.5 text-muted-foreground"),
         h("span", { class: "min-w-0 flex-1 truncate", text: m.text }));
       b.onclick = () => openMission(m.id);
-      box.append(b);
+      const active = WORKING.includes(m.phase);
+      const remove = h("button", { class: "btn btn-ghost btn-icon text-muted-foreground", type: "button",
+        title: active ? T("Stop before deleting") : T("Delete mission"),
+        "aria-label": T("Delete mission") + " · " + m.text, disabled: active,
+        onclick: () => confirmRemoval(m) }, icon("trash-2", "size-3.5"));
+      box.append(h("div", { class: "flex items-center" }, b, remove));
     }
     markList();
   } catch { /* the list is a convenience */ }
@@ -746,31 +920,33 @@ document.addEventListener("click", () => { togglePanel(false); togglePop("modelP
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { togglePanel(false); togglePop("modelPop", false); togglePop("folderPop", false); closeSide(); }
 });
+let noteTimer;
 async function pollNotes() {
   try {
     const r = await api("/notifications?unseen=true&after=0");
     const box = $("notes"); box.replaceChildren();
     $("badge").textContent = r.messages.length; $("badge").hidden = !r.messages.length;
-    if (!r.messages.length) box.append(h("p", { class: "py-4 text-sm text-muted-foreground", text: "Nada novo." }));
+    if (!r.messages.length) box.append(h("p", { class: "py-4 text-sm text-muted-foreground", text: T("You’re all caught up.") }));
     for (const n of r.messages) {
-      const open = h("button", { class: "btn btn-outline btn-sm", type: "button", text: "Abrir" });
+      const topic = n.body.split("\n")[Number(n.body.startsWith("A execução foi interrompida por um reinício;"))];
+      const open = h("button", { class: "btn btn-outline btn-sm", type: "button", text: T("Open") });
       open.onclick = async () => { await api("/notifications/" + n.id + "/seen", "POST"); togglePanel(false); openMission(n.mission_id); pollNotes(); };
-      const dismiss = h("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Dispensar" });
+      const dismiss = h("button", { class: "btn btn-ghost btn-sm", type: "button", text: T("Dismiss") });
       dismiss.onclick = async () => { await api("/notifications/" + n.id + "/seen", "POST"); pollNotes(); };
       box.append(h("div", { class: "row" }, h("div", { class: "min-w-0 flex-1 space-y-1" },
-        h("p", { class: "text-sm font-semibold", text: n.title }),
-        h("p", { class: "text-[13px] whitespace-pre-line text-muted-foreground", text: n.body.replace(/\S*\?mission=\w+/, "").trim() }),
+        h("p", { class: "text-sm font-semibold", text: noticeTitle(n.kind) }),
+        h("p", { class: "text-[13px] whitespace-pre-line text-muted-foreground", text: topic }),
         h("div", { class: "flex gap-2 pt-1" }, open, dismiss))));
-      if (n.id > S.seen) { S.seen = n.id; if (desktopOk && document.hidden) new Notification(n.title, { body: n.body.split("\n")[0] }); }
+      if (n.id > S.seen) { S.seen = n.id; if (desktopOk && document.hidden) new Notification(noticeTitle(n.kind), { body: topic }); }
     }
   } catch { /* the server is restarting: try again */ }
-  setTimeout(pollNotes, 4000);
+  clearTimeout(noteTimer); noteTimer = setTimeout(pollNotes, 4000);
   if (!S.mid || (S.mission && TERMINAL.includes(S.mission.phase))) loadList();
 }
 $("desktop").onclick = async () => {
-  if (!("Notification" in window)) { $("desktopNote").textContent = "Este navegador não suporta."; return; }
+  if (!("Notification" in window)) { $("desktopNote").textContent = T("Unsupported by this browser."); return; }
   desktopOk = (await Notification.requestPermission()) === "granted";
-  $("desktopNote").textContent = desktopOk ? "Ativados" : "Permissão negada";
+  $("desktopNote").textContent = desktopOk ? T("Enabled") : T("Permission denied");
 };
 
 // ---- settings: instructions, recurring missions, diagnostics ---------------------------------
@@ -785,47 +961,66 @@ $("openSettings").onclick = () => { closeSide(); loadSettings(); $("settings").s
 $("closeSettings").onclick = () => $("settings").close();
 $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) $("settings").close(); });
 
-async function loadSettings() {
+async function loadSettings(readInstructions = true) {
   const c = choice();
-  $("schedWith").textContent = "Roda com o modelo escolhido no campo de mensagem: " + modelText(c.backend, c.model) +
-    " · esforço " + EFFORTS[c.effort].toLowerCase() + ". Mínimo de " + S.cfg.min_schedule_minutes + " min entre rodadas.";
+  $("schedWith").textContent = T("Uses the model selected in the message box · ") + modelText(c.backend, c.model) +
+    T(" · effort ") + EFFORTS[c.effort].toLowerCase() + T(". Allow at least ") + S.cfg.min_schedule_minutes + T(" min between runs.");
   renderDiag();
   try {
-    const mem = await api("/memory"); $("instructions").value = mem.instructions;
+    if (readInstructions) $("instructions").value = (await api("/memory")).instructions;
     const list = await api("/schedules"), box = $("schedules"); box.replaceChildren();
-    if (!list.length) box.append(h("p", { class: "py-2 text-sm text-muted-foreground", text: "Nenhuma missão recorrente." }));
+    if (!list.length) box.append(h("p", { class: "py-2 text-sm text-muted-foreground", text: T("No recurring missions.") }));
     for (const s of list) {
-      const cancel = h("button", { class: "btn btn-destructive btn-sm", type: "button" }, icon("trash-2"), h("span", { text: "Cancelar" }));
-      cancel.onclick = async () => { await api("/schedules/" + s.id, "DELETE"); loadSettings(); };
+      const cancel = h("button", { class: "btn btn-destructive btn-sm", type: "button" }, icon("trash-2"), h("span", { text: T("Cancel") }));
+      cancel.onclick = async () => { await api("/schedules/" + s.id, "DELETE"); loadSettings(false); };
       box.append(h("div", { class: "row items-center" }, h("div", { class: "min-w-0 flex-1" },
         h("p", { class: "truncate text-sm font-medium", text: s.mission }),
-        h("p", { class: "text-[13px] text-muted-foreground", text: "a cada " + Math.round(s.every_seconds / 60) + " min · próxima: " + new Date(s.next_due * 1000).toLocaleString("pt-BR") })), cancel));
+        h("p", { class: "text-[13px] text-muted-foreground", text: T("every ") + Math.round(s.every_seconds / 60) + T(" min · next run ") + new Date(s.next_due * 1000).toLocaleString(locale) })), cancel));
     }
   } catch (e) { $("schedErr").textContent = e.message; }
 }
 function renderDiag() {
   const c = S.cfg, box = $("diag"); box.replaceChildren();
   const rows = [
-    ["Servidor padrão", BACKENDS[c.backend]], ["Modelo Ollama padrão", c.ollama_model], ["Modelo LM Studio padrão", c.lmstudio_model],
-    ["Esforço padrão", EFFORTS[c.effort]], ["Estado salvo em", c.state === "postgres" ? "PostgreSQL" : "SQLite"],
-    ["Worker", c.worker ? "ativo neste processo" : "em outro processo"],
-    ["Comandos permitidos", c.commands.length ? c.commands.join(", ") : "nenhum"],
-    ["Ferramenta de issues", c.issues ? "ligada" : "desligada"],
-    ["Avisos para", c.notify.join(", ") || "nada"],
-    ["Pasta das missões", S.base.base], ["Pasta padrão", S.base.default],
+    [T("Default server"), BACKENDS[c.backend]], [T("Default Ollama model"), c.ollama_model], [T("Default LM Studio model"), c.lmstudio_model],
+    [T("Default effort"), EFFORTS[c.effort]], [T("State storage"), c.state === "postgres" ? "PostgreSQL" : "SQLite"],
+    [T("Worker"), c.worker ? T("active in this process") : T("in another process")],
+    [T("Allowed commands"), c.commands.length ? c.commands.join(", ") : T("none")],
+    [T("Issue tool"), c.issues ? T("enabled") : T("disabled")],
+    [T("Notifications for"), c.notify.map(noticeTitle).join(", ") || T("nothing")],
+    [T("Mission folders"), S.base.base], [T("Default folder"), S.base.default],
   ];
   for (const [k, v] of rows) box.append(h("dt", { class: "text-muted-foreground", text: k }), h("dd", { class: "font-mono text-[12.5px] break-all", text: String(v || "—") }));
 }
 $("saveInstr").onclick = async () => {
-  try { await api("/memory/instructions", "PUT", { text: $("instructions").value }); $("instrNote").textContent = "Salvo."; }
+  try { await api("/memory/instructions", "PUT", { text: $("instructions").value }); $("instrNote").textContent = T("Saved."); }
   catch (e) { $("instrNote").textContent = e.message; }
 };
 $("addSched").onclick = async () => {
   $("schedErr").textContent = "";
   try {
     await api("/schedules", "POST", { mission: $("schedMission").value, every_minutes: parseInt($("schedEvery").value, 10) || 0, ...choice() });
-    $("schedMission").value = ""; loadSettings();
+    $("schedMission").value = ""; loadSettings(false);
   } catch (e) { $("schedErr").textContent = e.message; }
+};
+
+$("closeArtifact").onclick = () => $("artifactDialog").close();
+$("language").onchange = () => {
+  locale = $("language").value;
+  try { localStorage.setItem("harness-language", locale); } catch {}
+  const answers = [...$("thread").querySelectorAll("fieldset input")].map(el => [el.value, el.checked]);
+  const backend = chosen("backend"), effort = chosen("effort"), base = $("base").value;
+  translatePage(); labels();
+  radios($("backend"), "backend", BACKENDS, backend, pickBackend);
+  radios($("effort"), "effort", EFFORTS, effort, refreshComposer);
+  setBase(S.base); $("base").value = base;
+  for (const id of ["instrNote", "schedErr", "desktopNote"]) $(id).textContent = "";
+  for (const node of S.nodes.values()) node.dataset.sig = "";
+  render();
+  $("thread").querySelectorAll("fieldset input").forEach((el, i) => {
+    if (answers[i]) [el.value, el.checked] = answers[i];
+  });
+  loadSettings(false); loadModels(); loadList(); pollNotes();
 };
 
 // ---- start ------------------------------------------------------------------------------------

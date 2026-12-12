@@ -45,6 +45,7 @@ def mission_brief(mission: Mission) -> str:
 
 
 def with_context(text: str, context: str) -> str:
+    text += "\nUse the mission’s language for all human-readable text. Keep schema keys unchanged."
     return f"{text}\n\n{context}" if context else text
 
 

@@ -32,6 +32,8 @@ class MissionStore(Protocol):
 
     def all(self) -> list[Mission]: ...
 
+    def delete(self, mission_id: str) -> None: ...
+
     def append(self, mission_id: str, kind: str, data: dict[str, object]) -> LogEvent: ...
 
     def events(self, mission_id: str, after: int = 0) -> list[LogEvent]: ...
@@ -46,6 +48,20 @@ class FileMissionStore:
         self.root = (home / "missions").resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.counters: dict[str, int] = {}
+
+    def delete(self, mission_id: str) -> None:
+        # The default workspace shares this directory. Never recursively delete it.
+        folder = self.folder(mission_id)
+        for image in (folder / "memory").glob("validation-*.png"):
+            image.unlink(missing_ok=True)
+        for name in (
+            "events.jsonl",
+            "state.json.tmp",
+            "memory/progress.md",
+            "state.json",
+        ):
+            (folder / name).unlink(missing_ok=True)
+        self.counters.pop(mission_id, None)
 
     def folder(self, mission_id: str) -> Path:
         if not MISSION_ID.match(mission_id):

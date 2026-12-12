@@ -135,7 +135,115 @@ def parse_arguments(raw: object) -> dict[str, object]:
     return {"__invalid_json__": str(raw)[:200]}
 
 
+async def chat_request(
+    client: httpx.AsyncClient,
+    url: str,
+    payload: dict[str, object],
+    preview: Callable[[str], None] | None,
+    *,
+    ollama: bool,
+) -> httpx.Response:
+    """Stream only for a live observer. Never hand a partial tool call to the executor."""
+    if preview is None:
+        return await client.post(url, json=payload)
+    wire = {**payload, "stream": True}
+    if not ollama:
+        wire["stream_options"] = {"include_usage": True}
+    async with client.stream("POST", url, json=wire) as response:
+        if response.is_error:
+            await response.aread()
+            # Older servers may reject streaming or usage options before generation.
+            if response.status_code in (400, 422) and "stream" in response.text.lower():
+                return await client.post(url, json=payload)
+            return response
+        try:
+            document = await collect_stream(response, preview, ollama=ollama)
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+            raise BackendError("Malformed model stream.") from None
+        return httpx.Response(200, json=document, request=response.request)
+
+
+async def collect_stream(
+    response: httpx.Response, preview: Callable[[str], None], *, ollama: bool
+) -> dict[str, object]:
+    content: list[str] = []
+    reasoning = ""
+    calls: list[dict[str, object]] = []
+    fragments: dict[int, dict[str, str]] = {}
+    usage: dict[str, int] = {}
+    async for line in response.aiter_lines():
+        line = line.strip()
+        if not line or line.startswith((":", "event:")):
+            continue
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if not ollama and line == "[DONE]":
+            if not content:
+                break
+            for index in sorted(fragments):
+                part = fragments[index]
+                calls.append(
+                    {
+                        "id": part["id"],
+                        "function": {"name": part["name"], "arguments": part["arguments"]},
+                    }
+                )
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "".join(content),
+                            "reasoning_content": reasoning,
+                            "tool_calls": calls,
+                        }
+                    }
+                ],
+                "usage": usage,
+            }
+        chunk = json.loads(line)
+        if "error" in chunk:
+            raise BackendError("Local server failed during generation.")
+        if ollama:
+            delta = chunk.get("message", {})
+            if "done" not in chunk and "message" in chunk:
+                return dict(chunk)  # server ignored stream
+            calls.extend(delta.get("tool_calls") or [])
+        else:
+            usage = chunk.get("usage") or usage
+            if not chunk.get("choices"):
+                continue
+            choice = chunk["choices"][0]
+            if "message" in choice:
+                return dict(chunk)
+            delta = choice["delta"]
+            for call in delta.get("tool_calls") or []:
+                part = fragments.setdefault(call["index"], {"id": "", "name": "", "arguments": ""})
+                part["id"] += call.get("id") or ""
+                for key in ("name", "arguments"):
+                    part[key] += (call.get("function") or {}).get(key) or ""
+        content.append(delta.get("content") or "")
+        piece = (
+            delta.get("thinking")
+            if ollama
+            else (delta.get("reasoning_content") or delta.get("reasoning"))
+        )
+        if piece and len(reasoning) < MAX_THINKING_CHARS:
+            reasoning = (reasoning + piece)[:MAX_THINKING_CHARS]
+            preview(reasoning)
+        if ollama and chunk["done"]:
+            return {
+                **chunk,
+                "message": {
+                    "content": "".join(content),
+                    "thinking": reasoning,
+                    "tool_calls": calls,
+                },
+            }
+    raise BackendError("Incomplete model stream.")
+
+
 class OllamaLLM:
+    preview: Callable[[str], None] | None = None
     backend = "ollama"
 
     def __init__(
@@ -169,11 +277,15 @@ class OllamaLLM:
             payload["think"] = effort != "low"
         started = perf_counter()
         try:
-            response = await self.client.post(self.endpoint, json=payload)
+            response = await chat_request(
+                self.client, self.endpoint, payload, self.preview, ollama=True
+            )
             if response.status_code == 400 and "think" in response.text.lower():
                 self.think_supported = False  # model has no thinking switch; do not ask again
                 payload.pop("think", None)
-                response = await self.client.post(self.endpoint, json=payload)
+                response = await chat_request(
+                    self.client, self.endpoint, payload, self.preview, ollama=True
+                )
             if response.status_code == 404:
                 raise BackendError(
                     f"Ollama does not have the model '{self.model}'. Run: ollama pull {self.model}"
@@ -220,6 +332,7 @@ class OllamaLLM:
 
 
 class LMStudioLLM:
+    preview: Callable[[str], None] | None = None
     backend = "lmstudio"
 
     def __init__(self, client: httpx.AsyncClient, url: str, model: str) -> None:
@@ -262,7 +375,9 @@ class LMStudioLLM:
             payload["tools"] = tools
         started = perf_counter()
         try:
-            response = await self.client.post(self.base + "/v1/chat/completions", json=payload)
+            response = await chat_request(
+                self.client, self.base + "/v1/chat/completions", payload, self.preview, ollama=False
+            )
             response.raise_for_status()
         except httpx.ConnectError:
             raise BackendError(
