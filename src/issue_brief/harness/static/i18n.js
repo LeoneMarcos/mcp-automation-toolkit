@@ -37,6 +37,27 @@ const PT = {
   "Syntax check timed out": "Tempo de verificação esgotado",
   "Test": "Testar",
   "Browser startup": "Inicialização no navegador",
+  "Interaction test": "Teste de fluxo",
+  "Before the interaction": "Antes da interação",
+  "After the interaction": "Depois da interação",
+  "Responded to the interaction": "Respondeu à interação",
+  "No observable change after the interaction": "Nenhuma mudança observável depois da interação",
+  "Errors during the interaction": "Erros durante a interação",
+  "The game screen stopped changing after the start": "A tela do jogo parou de mudar depois do início",
+  "Not applicable: static page with no controls to test": "Não aplicável: página estática, sem controles para testar",
+  "Interaction test could not finish": "O teste de fluxo não conseguiu terminar",
+  "The page renders but does not react. Check that the start handler runs and that the loop (requestAnimationFrame or setInterval) updates and redraws the state.": "A página aparece, mas não reage. Confira se o início roda e se o loop (requestAnimationFrame ou setInterval) atualiza e redesenha o estado.",
+  "The canvas did not redraw after the start and the keys. Check that the game loop keeps running and that the keys change the game state.": "O canvas não foi redesenhado depois do início e das teclas. Confira se o loop do jogo continua rodando e se as teclas mudam o estado do jogo.",
+  "typed in a field": "digitei em um campo",
+  "clicked the canvas": "cliquei no canvas",
+  "clicked the page": "cliquei na página",
+  "pressed arrows, Space, WASD and Enter": "teclas: setas, Espaço, WASD e Enter",
+  "nothing changed": "nada",
+  "canvas": "canvas",
+  "screen": "tela",
+  "page text": "texto da página",
+  "field content": "conteúdo do campo",
+  "navigation": "navegação",
   "No startup errors detected": "Nenhum erro detectado na inicialização",
   "Browser check unavailable": "Teste no navegador indisponível",
   "Writing the summary": "Preparando o resumo final",
@@ -372,9 +393,27 @@ function serverMessage(text) {
   if (text.startsWith("File too large")) return locale === "en" ? text : "Arquivo grande demais para abrir.";
   return T("Request failed. Try again.");
 }
+// The interaction test reports fixed sentences plus "Did:" and "Seen:" lines built from known
+// parts; console errors stay as the browser wrote them.
+function flowDetail(d) {
+  if (locale === "en") return d;
+  const part = (p) => {
+    const click = p.match(/^clicked “(.*)”$/);
+    if (click) return "cliquei em “" + click[1] + "”";
+    const wait = p.match(/^waited (.+) s$/);
+    if (wait) return "esperei " + wait[1].replace(".", ",") + " s";
+    return T(p);
+  };
+  return d.split("\n").map((line) => {
+    if (line.startsWith("Did: ")) return "Ações: " + line.slice(5).split(" · ").map(part).join(" · ");
+    if (line.startsWith("Seen: ")) return "Mudou: " + line.slice(6).split(", ").map(T).join(", ");
+    return T(line);
+  }).join("\n");
+}
 function checkDetail(r) {
   const d = r.detail;
   if (r.kind === "browser_runtime" || r.kind === "static") return T(d);
+  if (r.kind === "browser_flow") return flowDetail(d);
   if (locale === "en") return d;
   if (d.startsWith("could not be judged:")) return "Não foi possível avaliar este critério.";
   if (d === "the judge gave no verdict") return "O modelo não deu um parecer.";

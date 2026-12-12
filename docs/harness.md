@@ -165,12 +165,49 @@ locais do HTML e passa JavaScript ao `node --check` por entrada padrão, respeit
 de cada script. Depois, se houver HTML, o Chromium abre uma cópia em memória sem rede,
 priorizando a entrada HTML aprovada ou, na ausência dela, o `index.html` mais próximo da raiz. Por tentativa, registra uma captura de
 1280 × 720 e até 12 diagnósticos de inicialização, incluindo erros de script, console e 404.
-A observação vai até cerca de 1,2 s após o carregamento. A captura não comprova interação,
-jogabilidade, qualidade visual ou funcionamento de outras páginas.
+A observação vai até cerca de 1,2 s após o carregamento.
+
+**Teste de fluxo.** Uma tela parada não gera erro, então renderizar não basta. Logo depois da
+captura de inicialização (o "antes"), se a página tem botões, campos, canvas ou ouvintes de
+teclado, ou se a missão promete interação (jogo, clique, teclado, placar, controles), o harness
+usa a página como alguém que a abre pela primeira vez:
+
+1. digita `12` e Enter no primeiro campo de texto, se houver;
+2. clica no controle de início (botão ou link com start, play, begin, iniciar, jogar, começar,
+   novo jogo, reiniciar); sem ele, no primeiro botão; sem botão, no maior canvas; sem nada disso,
+   no centro da página;
+3. aperta setas, Espaço, W, A, S, D e Enter e espera 2,5 s de tempo real;
+4. tira a captura "depois", sem o efeito do próprio teste (o mouse sai de cima, o foco é
+   retirado e a rolagem volta ao ponto inicial), e compara.
+
+Conta como mudança: pixels do canvas principal (mais de 32 com diferença real), pixels do resto
+da página (mais de 64), qualquer mutação do DOM ou do texto visível e o campo digitado mudar
+depois do Enter. O que o próprio teste digitou fica de fora da comparação. O veredito:
+
+- **Reprovado** se nada mudar, ou se houver erro de console ou de script durante a interação
+  (separado dos erros de inicialização). Numa missão de **jogo** com canvas, o canvas também
+  precisa continuar mudando depois do início: esconder a tela de "Jogar" e parar ali reprova.
+- **Aprovado** se algo mudar sem erros.
+- **Não aplicável** numa página estática (sem controles, sem ouvintes de teclado e sem promessa
+  de interação). Isso nunca reprova a entrega.
+- **Não verificado** sem Playwright/Chromium, como na captura.
+
+O cartão de validação mostra as duas capturas lado a lado ("Antes da interação" e "Depois da
+interação"), o que foi feito e o que mudou. A reprovação entra no plano de correção como
+qualquer outro critério: o executor recebe o diagnóstico ("nenhuma mudança observável", as
+ações feitas e onde procurar o loop) e a validação roda de novo. O teste prova que a página
+reage, não que ela está certa: animações CSS são congeladas na captura, um elemento que pisca
+sozinho conta como mudança, e regras, placar correto e qualidade visual continuam com os
+critérios do plano.
 
 Falhas entram no fluxo de correção abaixo. Ferramenta indisponível gera **Não verificado**
 e impede a conclusão limpa, sem pedir ao modelo que instale software. As capturas ficam fora
-da pasta de trabalho, em `missions/<id>/memory/validation-<tentativa>.png`.
+da pasta de trabalho, em `missions/<id>/memory/validation-<tentativa>.png` (e
+`validation-<tentativa>-after.png` para o "depois" do teste de fluxo).
+
+Para gerar as imagens do cartão em `docs/prints/` (só desenvolvimento, com o extra visual):
+`uv run --locked --extra visual python scripts/flow_prints.py`. O CI faz o mesmo no job
+`browser` e anexa as imagens como artefato.
 
 ## Contrato de entrega e correções
 

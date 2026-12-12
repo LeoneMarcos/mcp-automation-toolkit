@@ -354,6 +354,7 @@ class CriterionResult(StrictModel):
 
 class ValidationResult(StrictModel):
     screenshot: str | None = None  # HTML path, empty on failure, None if inapplicable
+    after_screenshot: bool = False  # a capture after the interaction test exists
     attempt: int
     passed: bool
     results: list[CriterionResult]

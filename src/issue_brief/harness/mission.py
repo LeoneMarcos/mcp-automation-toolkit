@@ -19,7 +19,7 @@ from mcp import Client
 from pydantic import BaseModel
 
 from ..agent import server_parameters
-from .artifacts import capture
+from .artifacts import capture, mission_claims
 from .checks import static_checks
 from .config import BACKENDS, EFFORTS, Backend, Effort, Settings
 from .contract import reconcile_entry
@@ -1019,7 +1019,11 @@ class Harness:
                     self.doing(mission, "Finalizando a validação")
                     await asyncio.to_thread(static_checks, workspace, verdict)
                     await capture(
-                        workspace, self.store.memory_path(mission.id), verdict, plan.entry_point
+                        workspace,
+                        self.store.memory_path(mission.id),
+                        verdict,
+                        plan.entry_point,
+                        mission_claims(mission.text, plan),
                     )
                     if mission.id in self.cancel_flags:
                         raise Cancelled

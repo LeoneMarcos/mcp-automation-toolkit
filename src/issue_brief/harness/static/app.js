@@ -524,7 +524,7 @@ function taskGroup(g, running) {
   const summary = h("summary", {}, status,
     h("span", { class: "min-w-0 flex-1" },
       h("span", { class: "block text-[12px] text-muted-foreground", text: label }),
-      h("span", { class: "block truncate font-medium", text: g.description || (g.kind === "repair" ? T("Fixing ") + plural(g.failed, T("criterion"), T("criteria")) : g.title) })),
+      h("span", { class: "block truncate font-medium", text: (g.description && T(g.description)) || (g.kind === "repair" ? T("Fixing ") + plural(g.failed, T("criterion"), T("criteria")) : g.title) })),
     h("span", { class: "meta shrink-0", text: plural(tools, T("action"), T("actions")) }), icon("chevron-down", "chev"));
   summary.onclick = () => { S.open[g.key] = !details.open; };
   const body = h("div", { class: "group-body" });
@@ -549,8 +549,19 @@ function validationCard(v, last) {
       passed + T(" of ") + v.results.length + T(" criteria")),
     h("ul", { class: "chat-card-body space-y-2.5" }, v.results.map((r) => h("li", { class: "flex gap-2.5" },
       icon(r.unverified ? "circle-pause" : r.passed ? "circle-check" : "circle-x", "mt-[3px] " + (r.passed ? "text-foreground" : "text-destructive")),
-      h("div", { class: "min-w-0 text-sm" }, h("p", { class: "font-medium", text: r.kind === "browser_runtime" ? T("Browser startup") : r.kind === "static" ? T("Static check") + " · " + r.description : r.description }), h("p", { class: "whitespace-pre-wrap text-[13px] break-words " + (r.passed ? "text-muted-foreground" : "text-destructive"), text: (r.unverified ? T("Not verified") + " · " : "") + checkDetail(r) }))))));
-  if (v.screenshot) {
+      h("div", { class: "min-w-0 text-sm" }, h("p", { class: "font-medium", text: r.kind === "browser_runtime" ? T("Browser startup") : r.kind === "browser_flow" ? T("Interaction test") : r.kind === "static" ? T("Static check") + " · " + r.description : r.description }), h("p", { class: "whitespace-pre-wrap text-[13px] break-words " + (r.passed ? "text-muted-foreground" : "text-destructive"), text: (r.unverified ? T("Not verified") + " · " : "") + checkDetail(r) }))))));
+  if (v.screenshot && v.after_screenshot) {
+    // Before/after evidence of the interaction test, side by side.
+    const src = "/harness/missions/" + S.mid + "/screenshot?attempt=" + v.attempt;
+    const shot = (url, caption) => h("figure", { class: "min-w-0" },
+      h("figcaption", { class: "mb-2 text-sm font-medium", text: caption }),
+      h("a", { href: url, target: "_blank", rel: "noopener" },
+        h("img", { src: url, class: "aspect-video w-full rounded-lg border", alt: caption })));
+    card.append(h("div", { class: "border-t p-4" },
+      h("p", { class: "mb-2 text-[13px] text-muted-foreground", text: T("Validation screenshot") + " · " + v.screenshot }),
+      h("div", { class: "grid grid-cols-2 gap-3" },
+        shot(src, T("Before the interaction")), shot(src + "&view=after", T("After the interaction")))));
+  } else if (v.screenshot) {
     const src = "/harness/missions/" + S.mid + "/screenshot?attempt=" + v.attempt;
     card.append(h("figure", { class: "border-t p-4" },
       h("figcaption", { class: "mb-2 text-sm font-medium", text: T("Validation screenshot") + " · " + v.screenshot }),
@@ -882,7 +893,7 @@ function renderOverview(m) {
       const current = live && step.state === "current" && m.phase !== "paused";
       const symbol = step.state === "done" ? icon("circle-check") : current ? spinner() :
         h("span", { class: "grid size-4 place-items-center font-mono text-xs", text: step.id });
-      return stepRow(symbol, T("Repair · attempt ") + step.attempt + " — " + step.description, STEP_STATE[step.state], current,
+      return stepRow(symbol, T("Repair · attempt ") + step.attempt + " — " + T(step.description), STEP_STATE[step.state], current,
         strategyName(step.strategy));
     });
     const result = cp.result === "passed" ? T("Passed") : cp.result === "failed" ? T("Failed checks") : T("In progress");
