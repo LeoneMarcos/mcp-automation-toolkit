@@ -59,7 +59,13 @@ def main() -> None:
     )
     threading.Thread(target=server.run, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
-    wait(lambda: httpx.get(base + "/health").status_code == 200, "server")
+    def up() -> bool:
+        try:
+            return httpx.get(base + "/health").status_code == 200
+        except httpx.TransportError:  # still starting
+            return False
+
+    wait(up, "server")
     api = httpx.Client(base_url=base, headers={"x-harness-token": TOKEN}, timeout=30)
     mid = api.post("/harness/missions", json={"mission": MISSION, "backend": "offline"}).json()[
         "id"
