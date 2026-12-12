@@ -1,4 +1,7 @@
-"""Real time and token counters shown to the agent and the UI, plus the plan estimator."""
+"""Real time and token counters shown to the agent and the UI, plus the plan estimator.
+
+They only measure. There is no budget: a local model's tokens cost nothing, so a mission keeps
+working until its criteria pass or the person stops it."""
 
 import json
 import math
@@ -7,9 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
-from .config import Settings
 from .llm import Usage
-from .models import Estimates, Limits, Task, TaskEstimate
+from .models import Estimates, Task, TaskEstimate
 
 DEFAULT_TPS = 25.0  # generation tokens per second when nothing has been measured yet
 PREFILL_TPS = 800.0
@@ -81,21 +83,10 @@ def estimate(tasks: list[Task], base_prompt_tokens: int, calibration: Calibratio
     )
 
 
-def derive_limits(tasks: list[Task], estimates: Estimates, settings: Settings) -> Limits:
-    """Backstops sized well above the estimate, so only a runaway run ever meets them."""
-    calls = sum(t.expected_tool_calls + 1 for t in tasks)
-    longest = max(t.expected_tool_calls + 1 for t in tasks)
-    return Limits(
-        seconds=settings.max_seconds or max(15 * 60, 5 * estimates.seconds),
-        tokens=settings.max_tokens or max(200_000, 5 * estimates.tokens),
-        tool_calls=settings.max_tool_calls or max(60, 6 * calls),
-        rounds_per_task=settings.max_rounds_per_task or max(12, 4 * longest),
-    )
-
-
 @dataclass
 class Meter:
-    limits: Limits
+    """Counts only. Nothing here can stop a mission: tokens and time are the model's to spend."""
+
     clock: Callable[[], float] = perf_counter
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -119,15 +110,6 @@ class Meter:
         self.completion_tokens += usage.completion_tokens
         self.rounds += 1
 
-    def exceeded(self) -> str | None:
-        if self.elapsed > self.limits.seconds:
-            return f"time limit ({clock_text(self.limits.seconds)})"
-        if self.tokens > self.limits.tokens:
-            return f"token limit ({self.limits.tokens:,})"
-        if self.tool_calls >= self.limits.tool_calls:
-            return f"tool-call limit ({self.limits.tool_calls})"
-        return None
-
     def snapshot(self) -> dict[str, float]:
         return {
             "seconds": round(self.elapsed, 1),
@@ -140,9 +122,8 @@ class Meter:
 
     def signal(self, estimates: Estimates) -> str:
         """The line the agent sees, so it can plan around real time and token use."""
-        limits = self.limits
-        time = f"{clock_text(self.elapsed)} (estimate {clock_text(estimates.seconds)}, "
-        time += f"hard limit {clock_text(limits.seconds)})"
-        tokens = f"{self.tokens:,} (estimate {estimates.tokens:,}, hard limit {limits.tokens:,})"
-        calls = f"{self.tool_calls} (hard limit {limits.tool_calls})"
-        return f"[resources] time {time} | tokens {tokens} | tool calls {calls}"
+        time = f"{clock_text(self.elapsed)} (estimate {clock_text(estimates.seconds)})"
+        tokens = f"{self.tokens:,} (estimate {estimates.tokens:,})"
+        return (
+            f"[resources] time {time} | tokens {tokens} | tool calls {self.tool_calls} | no limit"
+        )

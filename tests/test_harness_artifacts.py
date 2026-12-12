@@ -65,7 +65,7 @@ def test_previews_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         assert not await h.state.all_messages()
         assert not await h.state.inbox_rows()
         assert m.id not in h.memory.index_path.read_text()
-        assert (folder / "index.html").exists()
+        assert not folder.exists()  # deleting the mission deletes its folder and files
 
     with_server(tmp_path, scenario)
 

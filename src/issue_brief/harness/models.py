@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from ..domain import StrictModel
+from ..domain import Issue, StrictModel
 from .config import Backend, Effort
 
 Slug = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
@@ -288,7 +288,8 @@ class Estimates(StrictModel):
 
 
 class Limits(StrictModel):
-    """Hard backstops. They stop a runaway; they are not a target."""
+    """Legacy. Plans approved before budgets were removed still carry these, and only so their
+    approval hash keeps matching. Nothing reads them: no limit ever stops a mission."""
 
     seconds: int
     tokens: int
@@ -303,7 +304,7 @@ class Plan(StrictModel):
     tasks: list[Task]
     criteria: list[Criterion]
     estimates: Estimates
-    limits: Limits
+    limits: Limits | None = None  # legacy, never enforced; absent from new plans
 
     @model_validator(mode="after")
     def unique_ids(self) -> "Plan":
@@ -317,6 +318,8 @@ class Plan(StrictModel):
         data = self.model_dump(mode="json")
         if not self.entry_point:
             data.pop("entry_point")  # pending approvals created before this field existed
+        if self.limits is None:
+            data.pop("limits")  # new plans have no budget; old ones keep theirs in the hash
         canonical = json.dumps(data, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
@@ -398,8 +401,30 @@ class Repair(StrictModel):
     evidence: str
 
 
+class CorrectionStep(Repair):
+    """One step of a correction plan: it targets one criterion the validator rejected."""
+
+    id: int
+    state: Literal["pending", "current", "done", "stopped"] = "pending"
+
+
+class CorrectionPlan(StrictModel):
+    """The plan the harness writes after a failed validation. Each failed validation produces the
+    next one; the mission keeps them all so the person can follow every replan."""
+
+    n: int
+    attempt: int  # the validation attempt that was rejected
+    steps: list[CorrectionStep]
+    result: Literal["running", "passed", "failed"] = "running"
+
+
 class Mission(StrictModel):
     repair: Repair | None = None
+    corrections: list[CorrectionPlan] = Field(default_factory=list)
+    inspected: list[Issue] = Field(default_factory=list)  # evidence the model gathered, kept
+    task_notes: list[str] = Field(
+        default_factory=list
+    )  # what finished tasks reported, kept for a resume
     paused_from: Phase | None = None
     pause_id: str = ""
     completed_tasks: int = 0

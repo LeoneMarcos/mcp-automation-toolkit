@@ -49,7 +49,7 @@ uv run --locked issue-brief-harness
 
 Para um uso geral, descreva qualquer entrega em arquivos (ex.: "crie um script Python que ordena
 um CSV e um teste que o prove"). Os arquivos ficam na **pasta de trabalho** da missão; veja
-"Pasta de trabalho" abaixo (por padrão, `.harness/missions/<id>/workspace/`).
+"Pasta de trabalho" abaixo (por padrão, `.harness/missions/<título>-<id8>/workspace/`).
 
 **Contexto:** o Ollama usa `OLLAMA_NUM_CTX` (padrão 16384). No LM Studio o tamanho do contexto é
 definido ao carregar o modelo. Cada tarefa começa com contexto novo; o workspace carrega o estado.
@@ -60,7 +60,7 @@ O campo de mensagem tem um **chip de pasta** (ícone de pasta, ao lado do modelo
 antes de enviar; logo abaixo do campo, uma linha diz para onde os arquivos vão
 (`<pasta base>/‹id›/workspace`) com o atalho **Trocar pasta**.
 
-- **Estrutura:** cada missão cria a própria pasta isolada em `<pasta base>/<id>/workspace`. O agente
+- **Estrutura:** cada missão cria a própria pasta isolada em `<pasta base>/<título>-<id8>/workspace`, onde a pasta leva o título da missão e os 8 primeiros caracteres do id (ex.: `jogo-tetris-65e569f7`). O agente
   só enxerga essa pasta (a fronteira é da ferramenta, como em "A fronteira de isolamento"); o resto
   da pasta base, e das outras missões, fica fora do alcance dele.
 - **Padrão:** `<HARNESS_HOME>/missions` (por padrão, `.harness/missions`). Com `HARNESS_WORKSPACES`
@@ -75,13 +75,13 @@ antes de enviar; logo abaixo do campo, uma linha diz para onde os arquivos vão
 - **Missões já criadas não mudam de lugar.** Cada missão grava o caminho exato do próprio
   workspace ao ser criada, então trocar a pasta base só vale para as missões novas (inclusive as
   agendadas, que usam a pasta vigente na hora em que disparam). Missões de antes desta mudança
-  continuam em `<HARNESS_HOME>/missions/<id>/workspace`.
+  continuam em `<HARNESS_HOME>/missions/<id>/workspace`, e **excluir uma missão na UI apaga também a pasta dela e os arquivos produzidos** (só pastas com o nome da própria missão; nada fora disso é tocado).
 - **Onde ver:** na conversa, logo abaixo da sua mensagem, aparece o caminho exato do workspace da
   missão (e o chip de pasta passa a mostrá-lo). O cartão final repete o caminho, com botão para
   copiá-lo, e lista os arquivos gerados (clique para ver o conteúdo).
 
 Só quem tem o token da página (a própria UI) pode trocar a pasta. Escolha uma pasta sua; o agente
-cria e altera arquivos apenas dentro de `<base>/<id>/workspace`, mas roda com as suas permissões
+cria e altera arquivos apenas dentro de `<base>/<título>-<id8>/workspace`, mas roda com as suas permissões
 (veja o aviso sobre `run_command`).
 
 ## A interface: um chat
@@ -193,12 +193,26 @@ trocar a implementação. A partir daí, alterna as três últimas abordagens. R
 parecer do avaliador sobre o mesmo critério, por si só, não conta como progresso.
 Cada tentativa volta à validação completa, inclusive para detectar regressões.
 
-Não há teto de tentativas de correção. A opção antiga `HARNESS_VALIDATION_RETRIES` foi
-removida. Os limites de segurança do plano continuam valendo. Ao esgotar um deles, perder
-a conexão com o modelo ou restarem apenas verificações indisponíveis, a missão fica
-**pausada**. Resolva a causa e escolha **Retomar** para usar a mesma pasta com os mesmos
-limites renovados. A aprovação continua obrigatória e vinculada ao plano. **Parar** registra
-o cancelamento e preserva os arquivos. Só a aprovação de todos os critérios conclui a missão.
+**Não há orçamento.** Modelo local não custa dinheiro, então nada interrompe a missão por tokens,
+tempo, chamadas ou rodadas: a correção roda até todos os critérios passarem ou até **você parar**
+(**Parar** registra o cancelamento e preserva os arquivos). As variáveis `HARNESS_MAX_*` foram
+removidas e são ignoradas. Permanecem só as proteções que não são orçamento: backends em loopback,
+workspace isolado e a detecção de estagnação (falha repetida muda a estratégia, nunca pausa).
+
+**Plano vivo.** Quando a validação reprova, o harness escreve um **plano de correção** novo, com um
+passo por critério que falhou, e o cartão "Plano de execução" passa a mostrá-lo como o plano ativo
+(feita/atual/pendente ao vivo). O plano original e os planos de correção anteriores ficam acima,
+recolhíveis. Se a validação reprovar de novo, nasce o próximo plano de correção, quantas vezes for
+preciso. Replanejar só acontece depois de uma reprovação, nunca por retomar.
+
+**Continuidade.** Plano, aprovação, planos de correção, estado de cada passo, validações com
+evidências e as issues já lidas são gravados de forma incremental. Se o processo cair, a missão
+volta como **interrompida** com o botão **Continuar**: sem reaprovar, sem regenerar o plano e sem
+refazer passo concluído. Ela segue do passo que estava em andamento (inclusive dentro de um plano
+de correção), aproveitando os arquivos já produzidos. Só pausam a missão a perda de conexão com o
+modelo, um erro do harness ou restarem apenas verificações indisponíveis; nesses casos o modelo
+pode ser trocado na própria pausa (vale para os próximos passos) e a pasta da missão, com **Abrir
+pasta** e o caminho completo, fica visível em todos os estados.
 A persistência não garante que o modelo conseguirá satisfazer um requisito impossível.
 
 ## Modelos pequenos e erros
@@ -229,7 +243,7 @@ aceita o que dá para aproveitar sem inventar conteúdo:
 | Dar objetivo, razões e critérios de conclusão, não passos | Cada tarefa tem `objective`, `why` e `done_when`. As subtarefas aparecem ao executor como "aspectos cobertos (escopo, não passos; o método é seu)". |
 | Ferramentas gerais simples primeiro | `read_file`, `write_file`, `list_files`, `run_command`, `load_skill`. As únicas ferramentas estreitas são as MCP de issues, que impõem a fronteira somente leitura. |
 | Agente único com skills, sem delegação | Um loop (`executor.run_task`); skills são notas markdown carregadas sob demanda. |
-| Sinais de recurso visíveis; limites duros só como backstop | Cada resultado de ferramenta termina com `[resources] time … tokens … tool calls …` (reais). A UI mostra os mesmos números. Os limites derivam do plano (≥ 5× o estimado, com pisos) e só interrompem uma execução descontrolada. |
+| Sinais de recurso visíveis, sem limites | Cada resultado de ferramenta termina com `[resources] time … tokens … tool calls … no limit` (reais). A UI mostra os mesmos números. Nada interrompe a missão por gasto. |
 | Inegociáveis | Fronteira do workspace na ferramenta, aprovação humana obrigatória, backstops, ferramentas de issues somente leitura, Pydantic estrito, mypy strict, ruff, testes e evals. |
 
 ### Estimativas geradas pelo sistema

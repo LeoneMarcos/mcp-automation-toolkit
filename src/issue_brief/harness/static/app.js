@@ -8,7 +8,7 @@
 
 const TOKEN = document.querySelector('meta[name="harness-token"]').content;
 const $ = (id) => document.getElementById(id);
-const S = {
+const S = { sections: {},
   cfg: null, base: null, mid: null, mission: null, events: [], after: 0, timer: null,
   nodes: new Map(), open: {}, files: {}, revising: false, busy: false, seen: 0, clock: null,
 };
@@ -26,6 +26,7 @@ function labels() {
 labels();
 const TERMINAL = ["done", "failed", "cancelled"];
 const WORKING = ["scoping", "planning", "executing", "validating"];
+const IDLE = ["paused", "awaiting_approval", "clarifying"];
 // ---- small DOM helpers ------------------------------------------------------------------------
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -141,7 +142,7 @@ function setBase(info) {
   $("base").value = info.base; $("base").removeAttribute("aria-invalid"); $("baseErr").textContent = "";
   $("baseKind").textContent = info.is_default ? T("Default") : T("Custom");
   $("baseReset").hidden = info.is_default;
-  $("baseHint").textContent = T("Each mission gets its own folder at ") + info.layout.replace("<id>", "‹id›") +
+  $("baseHint").textContent = T("Each mission gets its own folder at ") + info.layout.replace("<title>-<id>", "‹" + T("title") + "›-‹id›") +
     T(". Enter an absolute path. Missing folders are created for future missions.");
   refreshComposer();
 }
@@ -158,7 +159,33 @@ function togglePop(id, open) {
   pop.hidden = !on; $(POPS[id]).setAttribute("aria-expanded", String(on));
   if (on) (pop.querySelector("input:not([disabled]):not([type=radio])") || pop).focus?.();
 }
-$("modelChip").onclick = (e) => { e.stopPropagation(); togglePop("modelPop"); };
+function resetPickers() {
+  const cfg = S.cfg;
+  radios($("backend"), "backend", BACKENDS, cfg.backend, pickBackend);
+  radios($("effort"), "effort", EFFORTS, cfg.effort, () => refreshComposer());
+  $("model").value = cfg.backend === "ollama" ? cfg.ollama_model : cfg.backend === "lmstudio" ? cfg.lmstudio_model : "";
+  $("model").disabled = cfg.backend === "offline";
+  loadModels();
+}
+function syncModelPop(m) {
+  radios($("backend"), "backend", BACKENDS, m.backend, pickBackend);
+  radios($("effort"), "effort", EFFORTS, m.effort, () => refreshComposer());
+  $("model").value = m.model; $("model").disabled = m.backend === "offline";
+  loadModels();
+}
+$("modelChip").onclick = (e) => {
+  e.stopPropagation();
+  const m = S.mission;
+  if ($("modelPop").hidden && m && !TERMINAL.includes(m.phase)) syncModelPop(m);
+  togglePop("modelPop");
+};
+$("modelApply").onclick = async () => {
+  const m = S.mission; if (!m) return;
+  $("modelApply").disabled = true;
+  try { await api("/missions/" + m.id + "/model", "PUT", choice()); togglePop("modelPop", false); toast(T("Model updated for the next steps.")); poll(); }
+  catch (e) { toast(e.message); }
+  finally { $("modelApply").disabled = false; }
+};
 $("folderChip").onclick = (e) => { e.stopPropagation(); togglePop("folderPop"); };
 for (const id of Object.keys(POPS)) $(id).addEventListener("click", (e) => e.stopPropagation());
 $("model").oninput = () => refreshComposer();
@@ -185,8 +212,15 @@ function refreshComposer() {
     : T("Set at mission start · ") + modelText(m.backend, m.model) + T(" · effort ") + EFFORTS[m.effort].toLowerCase();
   $("folderLabel").textContent = fresh ? shortPath(S.base.base) : shortPath(m.workspace);
   $("folderChip").title = fresh ? T("Mission folders · ") + S.base.base : T("This mission’s folder · ") + m.workspace;
-  $("modelChip").disabled = $("folderChip").disabled = !fresh;
-  if (!fresh) { togglePop("modelPop", false); togglePop("folderPop", false); }
+  // The model can be changed whenever nothing is running (paused, waiting for you). The folder
+  // stays fixed for the mission, but it is always shown and openable in the bar above.
+  const switchable = !fresh && IDLE.includes(m.phase);
+  $("modelChip").disabled = !(fresh || switchable);
+  $("folderChip").disabled = !fresh;
+  $("modelApplyBox").hidden = fresh;
+  if (switchable) $("modelChip").title = T("Change the model for the remaining steps · ") + modelText(m.backend, m.model);
+  if (!fresh) togglePop("folderPop", false);
+  if (!fresh && !switchable) togglePop("modelPop", false);
 
   input.disabled = md === "busy" || md === "answer";
   input.placeholder = {
@@ -204,7 +238,7 @@ function refreshComposer() {
   if (md === "new") {
     const change = h("button", { class: "cursor-pointer font-medium text-foreground underline-offset-2 hover:underline", type: "button", text: T("Change folder") });
     change.onclick = (e) => { e.stopPropagation(); togglePop("folderPop", true); };
-    hint.append(h("span", { text: T("Files go to ") + S.base.layout.replace("<id>", "‹id›") + " · " }), change);
+    hint.append(h("span", { text: T("Files go to ") + S.base.layout.replace("<title>-<id>", "‹" + T("title") + "›-‹id›") + " · " }), change);
     hint.title = S.base.layout;
   } else {
     hint.title = "";
@@ -351,7 +385,7 @@ function answersBubble(pairs) {
 }
 
 function planCard(m, thought) {
-  const p = m.plan, e = p.estimates, l = p.limits, live = m.phase === "awaiting_approval";
+  const p = m.plan, e = p.estimates, live = m.phase === "awaiting_approval";
   const state = live ? badge(T("Awaiting approval"), true) : m.approved_hash === m.plan_hash ? badge(T("Approved")) : badge(T("Not approved"));
   if (!live && m.approved_hash === m.plan_hash && ["executing", "validating"].includes(m.phase)) {
     return agent(thoughts(thought), h("p", { class: "text-sm text-muted-foreground", text: p.goal }));
@@ -388,8 +422,8 @@ function planCard(m, thought) {
       h("p", { class: "text-[13px] font-medium", text: T("Completion criteria") }),
       h("ul", { class: "space-y-1" }, p.criteria.map((c) => h("li", { class: "flex gap-2 text-sm" }, icon("check", "mt-[3px] size-3.5 text-muted-foreground"),
         h("span", { class: "min-w-0" }, c.description, (c.path || c.command) ? h("span", { class: "ml-1.5 font-mono text-[12px] break-all text-muted-foreground", text: c.path || c.command }) : null))))),
-    h("p", { class: "text-[12px] text-muted-foreground", text: T("Safety limits · ") + fmt(l.seconds) + " · " + num(l.tokens) + " tokens · " +
-      l.tool_calls + T(" actions. Speed ") + (e.basis === "measured" ? T("measured on this machine") : T("default")) + ": " + e.tokens_per_second + " tokens/s." }));
+    h("p", { class: "text-[12px] text-muted-foreground", text: T("Speed ") + (e.basis === "measured" ? T("measured on this machine") : T("default")) + ": " + e.tokens_per_second + " tokens/s. " +
+      T("No usage limits: the mission runs until every criterion passes or you stop it.") }));
   card.append(body);
   if (live) {
     const err = h("p", { class: "error basis-full", role: "alert" });
@@ -425,7 +459,7 @@ function strategyName(strategy) {
 }
 
 function pauseCard(m) {
-  const resume = h("button", { type: "button", class: "btn" }, icon("rotate-ccw"), T("Resume"));
+  const resume = h("button", { type: "button", class: "btn" }, icon("rotate-ccw"), T(m.approved_hash ? "Continue" : "Resume"));
   resume.onclick = async () => {
     resume.disabled = true;
     try { await api("/missions/" + m.id + "/resume", "POST", { pause_id: m.pause_id }); poll(); }
@@ -436,7 +470,7 @@ function pauseCard(m) {
     h("div", { class: "chat-card-body space-y-2" },
       h("p", { class: "font-medium", text: serverMessage(m.error || "") }),
       h("p", { class: "text-sm text-muted-foreground", text: m.approved_hash ?
-        T("Resume in the same folder with a fresh budget under the approved limits.") :
+        T("Continue from the saved point: same approved plan, finished steps and files are kept.") :
         T("Resume planning. Execution still requires your approval.") })),
     h("div", { class: "chat-card-foot" }, resume)));
 }
@@ -695,7 +729,7 @@ function items(m, events) {
         add("v-" + e.n, String(last), () => validationCard(d, last));
         break;
       }
-      case "recovered": add("rec-" + e.n, "1", () => note("rotate-ccw", T("My Harness restarted and resumed this mission."))); break;
+      case "recovered": add("rec-" + e.n, "1", () => note("rotate-ccw", T("My Harness restarted. This mission was interrupted and can continue from the saved point."))); break;
       default: break; // phase changes, errors (in the final card), ignored redeliveries
     }
   });
@@ -749,47 +783,75 @@ function activityText(m) {
   return PHASE[m.phase];
 }
 
+// The plan is a living document. The original plan stays above, finished and collapsible. Each
+// time validation rejects the work the harness writes a correction plan from the failed
+// criteria; the newest one is the active plan, with live step states, and earlier ones stay as
+// history.
+function stepRow(symbol, title, state, current, hint) {
+  return h("li", { "aria-current": current ? "step" : null, title: hint || null },
+    symbol, h("span", { class: "min-w-0 flex-1 break-words", text: title }),
+    h("span", { class: "text-xs", text: T(state) }));
+}
+const STEP_STATE = { done: "Done", current: "Current", pending: "Pending", stopped: "Stopped" };
+function planSection(key, head, open, rows) {
+  const d = S.sections[key] ??= {};
+  const el = h("details", { class: "plan-part" });
+  el.append(h("summary", {}, h("span", { class: "min-w-0 flex-1 truncate", text: head[0] }), h("span", { class: "meta shrink-0", text: head[1] })),
+    h("ol", {}, rows));
+  el.open = d.open ?? open;
+  el.querySelector("summary").onclick = () => { d.open = !el.open; };
+  return el;
+}
+
 function renderOverview(m) {
   const box = $("overview");
-  box.hidden = !m?.plan || !["executing", "validating"].includes(m.phase);
+  box.hidden = !m?.plan || !["executing", "validating", "paused"].includes(m.phase);
   if (box.hidden) { box.dataset.id = ""; return; }
-  const progress = $("repairProgress"), fix = m.repair;
-  progress.hidden = !fix;
-  if (fix) {
-    const title = (m.phase === "validating" ? T("Validation · attempt ") : T("Repair · attempt ")) + fix.attempt;
-    const label = title + " · " + strategyName(fix.strategy);
-    if (progress.dataset.label !== label || progress.title !== fix.description) {
-      progress.dataset.label = label;
-      progress.title = fix.description;
-      progress.replaceChildren(h("p", { class: "font-medium", text: label }),
-        h("p", { class: "line-clamp-2 break-words text-muted-foreground", text: fix.description }));
-    }
-  }
+  const progress = $("repairProgress");
+  progress.hidden = true;
   const states = new Map();
   for (const {kind, data} of S.events) {
     if (kind === "approved") states.clear();
     if (kind === "task_start") states.set(data.task, "Current");
-    if (kind === "task_end") states.set(data.task, data.stopped ? "Stopped" : "Done");
+    if (kind === "task_end" && data.task) states.set(data.task, data.stopped ? "Stopped" : "Done");
   }
-  const tasks = m.plan.tasks;
-  const sig = JSON.stringify([locale, m.id, ...states]);
+  const tasks = m.plan.tasks, plans = m.corrections || [];
+  const doneTasks = Math.max(m.completed_tasks, tasks.filter(t => states.get(t.id) === "Done").length);
+  const sig = JSON.stringify([locale, m.id, m.phase, doneTasks, ...states, plans]);
   if (box.dataset.id === m.id && box.dataset.sig === sig) return;
-  if (box.dataset.id !== m.id) box.querySelector("details").open = true;
+  if (box.dataset.id !== m.id) { box.querySelector("details").open = true; S.sections = {}; }
   box.dataset.id = m.id; box.dataset.sig = sig;
-  const done = tasks.filter(t => states.get(t.id) === "Done").length;
-  $("progress").textContent = done + " / " + tasks.length;
-  const list = $("steps");
-  list.replaceChildren(...tasks.map(task => {
-    const state = states.get(task.id) || "Pending";
-    const current = state === "Current";
+  const active = plans.length && plans[plans.length - 1].result === "running" ? plans[plans.length - 1] : null;
+  const stepsDone = active ? active.steps.filter(s => s.state === "done").length : 0;
+  $("progress").textContent = active
+    ? T("Correction plan ") + active.n + " · " + stepsDone + " / " + active.steps.length
+    : doneTasks + " / " + tasks.length;
+  const host = $("steps");
+  const sections = [];
+  const original = tasks.map(task => {
+    const state = doneTasks >= task.id ? "Done" : (states.get(task.id) || "Pending");
+    const current = state === "Current" && !plans.length && m.phase !== "paused";
     const symbol = state === "Done" ? icon("circle-check") : current ? spinner() :
       h("span", { class: "grid size-4 place-items-center font-mono text-xs", text: task.id });
-    return h("li", { "aria-current": current ? "step" : null },
-      symbol, h("span", { class: "min-w-0 flex-1 break-words", text: task.title }),
-      h("span", { class: "text-xs", text: T(state) }));
-  }));
-  const current = list.querySelector("[aria-current]");
-  if (current) list.scrollTop = current.offsetTop - (list.clientHeight - current.clientHeight) / 2;
+    return stepRow(symbol, task.title, state, current);
+  });
+  // Until the first correction the original plan is the active one; afterwards it is history.
+  sections.push(planSection("original", [T("Original plan"), doneTasks + " / " + tasks.length], !plans.length, original));
+  plans.forEach((cp, i) => {
+    const latest = i === plans.length - 1, live = latest && cp.result === "running";
+    const rows = cp.steps.map(step => {
+      const current = live && step.state === "current" && m.phase !== "paused";
+      const symbol = step.state === "done" ? icon("circle-check") : current ? spinner() :
+        h("span", { class: "grid size-4 place-items-center font-mono text-xs", text: step.id });
+      return stepRow(symbol, T("Repair · attempt ") + step.attempt + " — " + step.description, STEP_STATE[step.state], current,
+        strategyName(step.strategy));
+    });
+    const result = cp.result === "passed" ? T("Passed") : cp.result === "failed" ? T("Failed checks") : T("In progress");
+    sections.push(planSection("fix-" + cp.n, [T("Correction plan ") + cp.n + " · " + plural(cp.steps.length, T("step"), T("steps")), result], live, rows));
+  });
+  host.replaceChildren(...sections);
+  const current = host.querySelector("[aria-current]");
+  if (current) { const list = current.parentElement; list.scrollTop = current.offsetTop - (list.clientHeight - current.clientHeight) / 2; }
 }
 
 function confirmRemoval(m) {
@@ -831,8 +893,32 @@ function previewFile(mid, key, name, host) {
     html && source, expand));
 }
 
+// The mission folder is shown in every state, from the first moment to the last, so the work done
+// so far can always be inspected.
+function renderFolderBar(m) {
+  const bar = $("folderBar");
+  bar.hidden = !m || !m.workspace;
+  if (bar.hidden) return;
+  $("folderPath").textContent = m.workspace;
+  $("folderPath").title = T("Mission folder");
+  bar.dataset.id = m.id;
+}
+$("folderOpen").onclick = async () => {
+  const m = S.mission; if (!m) return;
+  $("folderOpen").disabled = true; $("folderErr").textContent = "";
+  try { await api("/missions/" + m.id + "/open-folder", "POST"); }
+  catch (e) { $("folderErr").textContent = e.message; }
+  finally { $("folderOpen").disabled = false; }
+};
+$("folderCopy").onclick = async () => {
+  const m = S.mission, label = $("folderCopy").querySelector("span"); if (!m) return;
+  try { await navigator.clipboard.writeText(m.workspace); label.textContent = T("Copied"); } catch { label.textContent = T("Select and copy"); }
+  setTimeout(() => { label.textContent = T("Copy"); }, 1800);
+};
+
 function render() {
   const m = S.mission, thread = $("thread"), scroller = $("scroller");
+  renderFolderBar(m);
   const stick = !thread.childElementCount || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
   renderOverview(m);
   $("welcome").hidden = !!m; thread.hidden = !m;
@@ -896,7 +982,7 @@ function openMission(id) {
   S.mid = id; S.mission = null; S.events = []; S.after = 0; S.nodes.clear(); S.open = {}; S.revising = false;
   $("thread").replaceChildren();
   $("preview").open = false;
-  $("overview").hidden = $("preview").hidden = $("status").hidden = true;
+  $("overview").hidden = $("preview").hidden = $("status").hidden = $("folderBar").hidden = true;
   $("send").disabled = true;
   history.replaceState(null, "", "?mission=" + encodeURIComponent(id));
   closeSide();
@@ -906,6 +992,7 @@ function newMission() {
   clearTimeout(S.timer);
   S.mid = null; S.mission = null; S.events = []; S.after = 0; S.revising = false;
   history.replaceState(null, "", "/");
+  if (S.cfg) resetPickers();
   closeSide(); render(); $("input").focus();
 }
 $("newMission").onclick = newMission;
@@ -1084,12 +1171,8 @@ $("language").onchange = () => {
 $("theme").onclick = () => window.harnessTheme.toggle();
 async function init() {
   const cfg = S.cfg = await api("/config");
-  radios($("backend"), "backend", BACKENDS, cfg.backend, pickBackend);
-  radios($("effort"), "effort", EFFORTS, cfg.effort, () => refreshComposer());
-  $("model").value = cfg.backend === "ollama" ? cfg.ollama_model : cfg.backend === "lmstudio" ? cfg.lmstudio_model : "";
-  $("model").disabled = cfg.backend === "offline";
+  resetPickers();
   setBase(cfg.workspace);
-  loadModels();
   const open = new URLSearchParams(location.search).get("mission");
   if (open) openMission(open); else render();
   loadList();

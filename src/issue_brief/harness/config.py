@@ -50,11 +50,6 @@ class Settings:
     issues: Path | None = None
     allowed_commands: tuple[str, ...] = tuple(DEFAULT_COMMANDS.split(","))
     command_timeout: int = 60
-    # Hard backstops. None means "derive from the plan's estimate, with generous slack".
-    max_seconds: int | None = None
-    max_tokens: int | None = None
-    max_tool_calls: int | None = None
-    max_rounds_per_task: int | None = None
     max_clarification_rounds: int = 2
     # Phase 2: durable state and the always-on pieces.
     state_backend: StateBackend = "sqlite"
@@ -114,8 +109,4 @@ class Settings:
             issues=issues if issues.is_file() else None,
             allowed_commands=tuple(c.strip().lower() for c in commands.split(",") if c.strip()),
             command_timeout=_int(env, "HARNESS_COMMAND_TIMEOUT", 60),
-            max_seconds=optional("HARNESS_MAX_SECONDS"),
-            max_tokens=optional("HARNESS_MAX_TOKENS"),
-            max_tool_calls=optional("HARNESS_MAX_TOOL_CALLS"),
-            max_rounds_per_task=optional("HARNESS_MAX_ROUNDS_PER_TASK"),
         )

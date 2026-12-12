@@ -11,6 +11,7 @@ from test_harness_flow import LONG, approve, drive, open_mission
 from issue_brief.harness.config import Settings
 from issue_brief.harness.mission import Harness
 from issue_brief.harness.prefs import PreferenceError, Preferences
+from issue_brief.harness.store import folder_name
 
 STATIC = Path(__file__).parent.parent / "src" / "issue_brief" / "harness" / "static"
 
@@ -90,11 +91,12 @@ def test_missions_record_their_own_workspace_and_keep_it_when_the_base_changes(
         one = await approve(h, await open_mission(h))
         h.prefs.set_workspace_base(str(second_base))
         two = await open_mission(h)
-        assert one.workspace == str((first_base / one.id / "workspace").resolve())
-        assert two.workspace == str((second_base / two.id / "workspace").resolve())
-        assert one.phase == "done" and (first_base / one.id / "workspace" / "brief.md").is_file()
+        name = folder_name  # readable, per mission: <title>-<short id>
+        assert one.workspace == str((first_base / name(one.text, one.id) / "workspace").resolve())
+        assert two.workspace == str((second_base / name(two.text, two.id) / "workspace").resolve())
+        assert one.phase == "done" and (Path(one.workspace) / "brief.md").is_file()
         assert h.workspace_files(one) == ["brief.md", "report.json"]  # still found after the change
-        assert not (second_base / two.id).exists()  # not approved, so nothing ran yet
+        assert not Path(two.workspace).exists()  # not approved, so nothing ran yet
 
     drive(tmp_path, scenario)
 
@@ -154,7 +156,8 @@ def test_mission_view_and_files_use_the_chosen_folder(tmp_path: Path) -> None:
             "/harness/missions", json={"mission": LONG, "backend": "offline"}, headers=HEADERS
         )
         mid = made.json()["id"]
-        assert made.json()["workspace"] == str((chosen / mid / "workspace").resolve())
+        folder = folder_name(LONG, mid)  # readable name: <title>-<short id>
+        assert made.json()["workspace"] == str((chosen / folder / "workspace").resolve())
         await h.idle()
         view = (await c.get(f"/harness/missions/{mid}")).json()
         await h.approve(mid, view["pending"]["id"], view["plan_digest"])
@@ -163,7 +166,7 @@ def test_mission_view_and_files_use_the_chosen_folder(tmp_path: Path) -> None:
         assert shown["phase"] == "done" and shown["workspace"] == made.json()["workspace"]
         files = (await c.get(f"/harness/missions/{mid}/files")).json()["files"]
         assert files == ["brief.md", "report.json"]
-        assert (chosen / mid / "workspace" / "brief.md").is_file()
+        assert (chosen / folder / "workspace" / "brief.md").is_file()
 
     with_server(tmp_path, scenario)
 

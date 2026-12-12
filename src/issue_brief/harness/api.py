@@ -77,6 +77,12 @@ class Resume(StrictModel):
     pause_id: Annotated[str, Field(min_length=1, max_length=40)]
 
 
+class ModelChoice(StrictModel):
+    backend: Backend
+    model: Annotated[str, Field(max_length=100)] = ""
+    effort: Effort
+
+
 class Revision(StrictModel):
     feedback: Annotated[str, Field(max_length=500)]
 
@@ -143,7 +149,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
             "base": str(prefs.base),
             "default": str(prefs.default_base),
             "is_default": prefs.is_default,
-            "layout": str(prefs.base / "<id>" / "workspace"),
+            "layout": str(prefs.base / "<title>-<id>" / "workspace"),
         }
 
     @app.get("/harness/workspace", dependencies=read)
@@ -306,6 +312,10 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     async def resume(mid: str, body: Resume) -> dict[str, str]:
         return await act(harness.resume(mission_id(mid), body.pause_id))
 
+    @app.put("/harness/missions/{mid}/model", dependencies=write)
+    async def change_model(mid: str, body: ModelChoice) -> dict[str, str]:
+        return await act(harness.set_model(mission_id(mid), body.backend, body.model, body.effort))
+
     @app.post("/harness/missions/{mid}/cancel", dependencies=write, status_code=202)
     async def cancel(mid: str) -> dict[str, str]:
         return await act(harness.cancel(mission_id(mid)))
@@ -318,6 +328,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     async def launch_folder(mid: str) -> dict[str, str]:
         try:
             folder = harness.workspace_dir(harness.get(mission_id(mid)))
+            folder.mkdir(parents=True, exist_ok=True)  # before the first step it is still empty
             await asyncio.to_thread(open_folder, folder)
         except Rejected as error:
             raise guarded(error) from None

@@ -10,7 +10,7 @@ from test_harness_api import HEADERS, with_server
 from test_harness_flow import approve, call, drive, open_mission
 
 from issue_brief.harness.contract import entry_contract, reconcile_entry
-from issue_brief.harness.llm import ChatMessage, Reply
+from issue_brief.harness.llm import BackendError, ChatMessage, Reply
 from issue_brief.harness.mission import Harness, Rejected
 from issue_brief.harness.models import CommandSucceeds, FileExists, PlanDraft
 from issue_brief.harness.offline import OfflineLLM
@@ -124,26 +124,30 @@ def test_cancel_during_blocked_repair(tmp_path: Path) -> None:
 
 
 def test_pause_resume_keeps_approval_and_workspace(tmp_path: Path) -> None:
+    down = {"on": True}
+
+    class Flaky(OfflineLLM):
+        async def chat(self, messages: Sequence[ChatMessage], **kwargs) -> Reply:
+            if down["on"] and kwargs.get("schema") is None:
+                raise BackendError("Cannot reach Ollama at http://127.0.0.1:11434.")
+            return await super().chat(messages, **kwargs)
+
     async def scenario(c: httpx.AsyncClient, h: Harness) -> None:
         m = await approve(h, await open_mission(h))
-        assert m.phase == "paused" and m.stopped_by
+        assert m.phase == "paused" and m.pause_id and m.approved_hash
         url = f"/harness/missions/{m.id}/resume"
         assert (await c.post(url, json={"pause_id": m.pause_id})).status_code == 403
         with pytest.raises(Rejected):
             await h.resume(m.id, "stale")
+        down["on"] = False  # the model server is back
         assert (
             await c.post(url, headers=HEADERS, json={"pause_id": m.pause_id})
         ).status_code == 202
         await h.idle()
         second = h.get(m.id)
-        assert second.phase == "paused" and second.pause_id != m.pause_id
-        assert second.attempt > m.attempt
-        assert second.approved_hash == m.approved_hash
-        await h.cancel(m.id)
-        await h.idle()
-        assert h.get(m.id).phase == "cancelled"
+        assert second.phase == "done" and second.approved_hash == m.approved_hash
 
-    with_server(tmp_path, scenario, max_tokens=1)
+    with_server(tmp_path, scenario, llm=Flaky())
 
 
 def test_launch_command_and_plan_must_agree() -> None:

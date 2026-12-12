@@ -1,4 +1,4 @@
-"""Phase 3: one agent, task by task. No per-step review; only resource limits stop a run."""
+"""Phase 3: one agent, task by task. No per-step review and no budget: only the person stops it."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from .config import Effort
 from .llm import LLM, ChatMessage, extract_json
 from .meter import Meter
-from .models import Delivery, Mission, Plan, Repair, Task, ValidationResult
+from .models import CriterionResult, Delivery, Mission, Plan, Repair, Task, ValidationResult
 from .skills import catalogue
 from .tools import Toolbox
 
@@ -63,7 +63,7 @@ def system_prompt(mission: Mission, plan: Plan, context: str = "") -> str:
         f"- [{c.id}] {c.description} | {c.model_dump_json(exclude={'description', 'id'})}"
         for c in plan.criteria
     )
-    est, lim = plan.estimates, plan.limits
+    est = plan.estimates
     prompt = (
         "You carry out one mission inside a private workspace folder, using the tools provided.\n\n"
         "Use the mission’s language for summaries and user-facing text.\n"
@@ -77,9 +77,8 @@ def system_prompt(mission: Mission, plan: Plan, context: str = "") -> str:
         f"completion criteria:\n{criteria}\n\n"
         f"Skills you can read with load_skill:\n{catalogue()}\n\n"
         f"Time and tokens are real and shown after every tool result. The plan estimated "
-        f"{est.seconds}s and {est.tokens:,} tokens; the hard limits ({lim.seconds}s, "
-        f"{lim.tokens:,} tokens, {lim.tool_calls} tool calls) are a safety stop, not a target.\n\n"
-        + SPENDING
+        f"{est.seconds}s and {est.tokens:,} tokens; those are a forecast, not a limit. Nothing "
+        "stops the mission for spending: keep going until every criterion passes.\n\n" + SPENDING
     )
     return f"{prompt}\n\n{context}" if context else prompt
 
@@ -115,10 +114,18 @@ STRATEGIES = {
 }
 
 
-def next_repair(history: list[ValidationResult]) -> Repair:
+def correction_steps(history: list[ValidationResult]) -> list[Repair]:
+    """A new plan from the latest rejected validation: one step per failed criterion, so every
+    failure is addressed in turn. Checks that could not run are not steps; they cannot be fixed."""
+    failures = history[-1].failures()
+    targets = [r for r in failures if not r.unverified] or failures
+    return [next_repair(history, focus=r) for r in targets]
+
+
+def next_repair(history: list[ValidationResult], focus: CriterionResult | None = None) -> Repair:
     latest = history[-1]
     failures = latest.failures()
-    focus = next((r for r in failures if not r.unverified), failures[0])
+    focus = focus or next((r for r in failures if not r.unverified), failures[0])
     repeated = 0
     for prior in reversed(history[:-1]):
         # Changing unrelated files or rewording a judge verdict is not evidence of progress.
@@ -203,11 +210,9 @@ async def run_task(
         ChatMessage(role="user", content=prompt),
     ]
     tools = toolbox.schemas()
-    for _ in range(plan.limits.rounds_per_task):
+    while True:  # no round cap: the task ends when the model stops calling tools, or the user stops
         if cancelled():
             return TaskOutcome("cancelled", stopped="cancelled")
-        if (reason := meter.exceeded()) is not None:
-            return TaskOutcome("stopped", stopped=reason)
         reply = await llm.chat(messages, tools=tools, effort=effort)
         meter.add_usage(reply.usage)
         message = reply.message
@@ -219,8 +224,6 @@ async def run_task(
         calls = message.tool_calls[:MAX_PARALLEL_CALLS]
         messages.append(message.model_copy(update={"tool_calls": calls}))
         for call in calls:
-            if (reason := meter.exceeded()) is not None:
-                return TaskOutcome("stopped", stopped=reason)
             if cancelled():
                 return TaskOutcome("cancelled", stopped="cancelled")
             result = await toolbox.call(call)
@@ -243,7 +246,6 @@ async def run_task(
                     name=call.name,
                 )
             )
-    return TaskOutcome("stopped", stopped=f"round limit ({plan.limits.rounds_per_task})")
 
 
 def brief_args(arguments: dict[str, object]) -> dict[str, object]:

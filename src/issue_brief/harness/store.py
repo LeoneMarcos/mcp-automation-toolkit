@@ -4,7 +4,10 @@ import json
 import os
 import re
 import secrets
+import shutil
+import stat
 import time
+import unicodedata
 from pathlib import Path
 from typing import Protocol
 
@@ -14,6 +17,32 @@ from ..domain import StrictModel
 from .models import Mission
 
 MISSION_ID = re.compile(r"^[a-f0-9]{12}$")
+
+
+def folder_name(title: str, mission_id: str) -> str:
+    """A readable folder name: the mission title as a slug, then the first 8 characters of its id
+    (jogo-tetris-65e569f7). The suffix keeps names unique and ties the folder to its mission."""
+    first = title.strip().splitlines()[0] if title.strip() else ""
+    ascii_text = unicodedata.normalize("NFKD", first).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")[:40].strip("-")
+    return f"{slug or 'missao'}-{mission_id[:8]}"
+
+
+def owns_folder(workspace: Path, mission_id: str) -> bool:
+    """True only for <something>/<name>/workspace where <name> is this mission's own folder: its
+    bare id (older missions) or a slug ending in the id prefix. Nothing else is ever deleted."""
+    name = workspace.parent.name
+    return workspace.name == "workspace" and (
+        name == mission_id or name.endswith("-" + mission_id[:8])
+    )
+
+
+def remove_tree(folder: Path) -> None:
+    def unlock(function, path, _error):  # type: ignore[no-untyped-def]
+        os.chmod(path, stat.S_IWRITE)  # read-only files, mostly on Windows
+        function(path)
+
+    shutil.rmtree(folder, onexc=unlock)
 
 
 class LogEvent(StrictModel):
@@ -62,6 +91,11 @@ class FileMissionStore:
         ):
             (folder / name).unlink(missing_ok=True)
         self.counters.pop(mission_id, None)
+        for leftover in (folder / "memory", folder):  # empty folders only; never recursive
+            try:
+                leftover.rmdir()
+            except OSError:
+                pass
 
     def folder(self, mission_id: str) -> Path:
         if not MISSION_ID.match(mission_id):
