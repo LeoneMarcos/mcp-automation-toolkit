@@ -168,10 +168,11 @@
                 <div id="backend" class="segmented" role="radiogroup" aria-label="Model server"></div>
               </div>
               <div>
-                <label class="label" for="model">Model</label>
-                <input id="model" class="field" type="text" list="models" spellcheck="false" autocomplete="off" placeholder="Server default">
-                <datalist id="models"></datalist>
+                <span id="modelsLabel" class="label">Model</span>
+                <div id="models" class="grid max-h-80 gap-1.5 overflow-y-auto" role="radiogroup" aria-labelledby="modelsLabel" hidden></div>
                 <p id="backendNote" class="hint"></p>
+                <label class="label mt-3" for="model">Model name</label>
+                <input id="model" class="field" type="text" spellcheck="false" autocomplete="off" placeholder="Server default">
               </div>
               <div>
                 <span class="label">Effort</span>

@@ -123,18 +123,37 @@ async function pickBackend(backend) {
   await loadModels();
   refreshComposer();
 }
+// The options and the count under them come from the same server answer: one option per model the
+// server reports, every one selectable. (A <datalist> used to hold them, but the browser filters its
+// suggestions by what the field already holds, so with a model filled in only that one was offered.)
+// Only the newest request may fill the list, so opening the picker again or switching servers while
+// an answer is on its way never leaves a stale or doubled list.
+let modelsAsked = 0;
 async function loadModels() {
-  const backend = chosen("backend"), list = $("models"), note = $("backendNote");
-  list.replaceChildren(); note.textContent = "";
+  const backend = chosen("backend"), asked = ++modelsAsked, note = $("backendNote");
+  showModels([]); note.textContent = "";
   if (backend === "offline") { note.textContent = T("Built-in test model. No server needed."); return; }
   note.textContent = T("Looking for models…");
-  try {
-    const r = await api("/models/" + backend);
-    if (backend !== chosen("backend")) return;
-    for (const m of r.models) list.append(h("option", { value: m }));
-    note.textContent = r.error ? T("Cannot reach ") + BACKENDS[backend] + T(". Is it running?")
-      : plural(r.models.length, T("installed model"), T("installed models")) + T(". Select one or type a name.");
-  } catch (e) { note.textContent = e.message; }
+  let r;
+  try { r = await api("/models/" + backend); }
+  catch (e) { if (asked === modelsAsked) note.textContent = e.message; return; }
+  if (asked !== modelsAsked || backend !== chosen("backend")) return;
+  showModels(r.models);
+  note.textContent = r.error ? T("Cannot reach ") + BACKENDS[backend] + T(". Is it running?")
+    : plural(r.models.length, T("installed model"), T("installed models")) + T(". Select one or type a name.");
+}
+function showModels(models) {
+  const current = $("model").value.trim();
+  $("models").replaceChildren(...models.map((name) => {
+    const input = h("input", { type: "radio", name: "installedModel", value: name, checked: name === current });
+    input.onchange = () => { $("model").value = name; refreshComposer(); };
+    return h("label", { class: "choice" }, input, h("span", { class: "min-w-0 break-all", text: name }));
+  }));
+  $("models").hidden = !models.length;
+}
+function markInstalled() {
+  const current = $("model").value.trim();
+  for (const r of $("models").querySelectorAll("input")) r.checked = r.value === current;
 }
 
 function setBase(info) {
@@ -188,7 +207,7 @@ $("modelApply").onclick = async () => {
 };
 $("folderChip").onclick = (e) => { e.stopPropagation(); togglePop("folderPop"); };
 for (const id of Object.keys(POPS)) $(id).addEventListener("click", (e) => e.stopPropagation());
-$("model").oninput = () => refreshComposer();
+$("model").oninput = () => { markInstalled(); refreshComposer(); };
 $("baseSave").onclick = () => saveBase($("base").value);
 $("base").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); saveBase($("base").value); } };
 $("baseReset").onclick = () => saveBase(null);
