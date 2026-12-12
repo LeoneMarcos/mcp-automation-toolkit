@@ -27,7 +27,7 @@ from .durable import Db, DurableState, Message
 from .executor import (
     CLOSING,
     TaskOutcome,
-    next_repair,
+    correction_steps,
     parse_delivery,
     repair_prompt,
     run_task,
@@ -48,17 +48,33 @@ from .llm import (
 )
 from .memory import Memory
 from .meter import Calibration, Meter
-from .models import TERMINAL, DeferredCall, Delivery, Mission, Phase
+from .models import (
+    TERMINAL,
+    CorrectionPlan,
+    CorrectionStep,
+    DeferredCall,
+    Delivery,
+    Mission,
+    Phase,
+)
 from .outbox import FINAL, Dispatcher, Policy
 from .planner import assess_scope, exchanges_from, make_plan
 from .prefs import Preferences
-from .store import FileMissionStore, LogEvent, MissionStore
+from .store import (
+    FileMissionStore,
+    LogEvent,
+    MissionStore,
+    folder_name,
+    owns_folder,
+    remove_tree,
+)
 from .tools import Toolbox
 from .validator import validate
 from .workspace import Workspace
 
 log = logging.getLogger("issue_brief.harness")
 LLMFactory = Callable[[str, str], AbstractAsyncContextManager[LLM]]
+INTERRUPTED = "Interrompida por um reinício do harness."
 MAX_MISSION_CHARS = 4000
 MAX_ANSWER_CHARS = 500
 
@@ -243,19 +259,21 @@ class Harness:
 
     async def recover_missions(self) -> None:
         """After a restart. Scoping and planning re-run from their re-delivered events. A run that
-        was executing is not replayed on its own: it asks for approval again, same plan."""
+        was executing or validating comes back as interrupted, with Continue: the approval is part
+        of the saved state and stands, so the person is never asked to approve again. Continuing
+        reads the plan, the correction plan in progress, the finished steps and the workspace
+        back from disk. Nothing is replanned."""
         for mission in self.store.all():
             if mission.phase not in {"executing", "validating"}:
                 continue
-            if mission.plan is None:
-                await self.pause(mission, "Interrompida por um reinício do harness.")
+            if mission.plan is None or mission.approved_hash != mission.plan.digest():
+                await self.pause(mission, INTERRUPTED)
                 continue
-            mission.approved_hash = None
-            mission.phase = "awaiting_approval"
-            mission.pending = self.new_pending(mission)
-            self.store.save(mission)
-            self.log(mission, "recovered", {"reason": "restart", "phase": mission.phase})
-            await self.announce(mission, "awaiting_approval", interrupted=True)
+            mission.paused_from, mission.pause_id = mission.phase, secrets.token_hex(6)
+            mission.error, mission.pending = INTERRUPTED, None
+            await self.move(mission, "paused")
+            self.log(mission, "recovered", {"reason": "restart", "phase": mission.paused_from})
+            self.refresh_index()
 
     async def lease_loop(self) -> None:
         while True:
@@ -371,7 +389,7 @@ class Harness:
             model=(model or "").strip()[:100],
             effort=effort or self.settings.effort,
             schedule_id=schedule_id,
-            workspace=str(self.prefs.base.resolve() / mission_id / "workspace"),
+            workspace=str(self.prefs.base.resolve() / folder_name(text, mission_id) / "workspace"),
         )
         self.store.save(mission)
         self.log(mission, "phase", {"phase": "scoping", "schedule": schedule_id})
@@ -445,12 +463,32 @@ class Harness:
                 "awaiting_approval",
             }:
                 raise Rejected("Pare a missão antes de excluir.")
+            self.remove_workspace(mission)
             self.store.delete(mission_id)
 
         self.get(mission_id)
         if not await self.state.forget(mission_id, remove):
             raise Rejected("Pare a missão antes de excluir.")
         self.refresh_index()
+
+    def remove_workspace(self, mission: Mission) -> None:
+        """Deleting a mission deletes its folder and the files produced there. Only a folder that
+        carries this mission's own name is touched, whatever the saved path says."""
+        workspace = self.workspace_dir(mission).resolve()
+        if not workspace.exists():
+            return
+        if not owns_folder(workspace, mission.id):
+            return
+        try:
+            remove_tree(workspace)
+            workspace.parent.rmdir()  # its own folder, once empty; the state folder is not empty
+        except FileNotFoundError:
+            pass
+        except OSError:
+            if workspace.exists():
+                raise Rejected(
+                    "Não consegui apagar a pasta da missão. Feche os arquivos abertos nela."
+                ) from None
 
     async def pause(self, mission: Mission, reason: str) -> None:
         if mission.id in self.cancel_flags:
@@ -476,6 +514,18 @@ class Harness:
                 payload={"pause_id": pause_id},
             )
         )
+
+    async def set_model(self, mission_id: str, backend: str, model: str, effort: str) -> None:
+        """Change the model for the steps still to run. Allowed whenever nothing is running, so a
+        paused or waiting mission is never stuck with a model that cannot serve it."""
+        mission = self.get(mission_id)
+        if mission.phase not in {"paused", "awaiting_approval", "clarifying"}:
+            raise Rejected("Troque o modelo quando a missão estiver pausada ou aguardando você.")
+        if backend not in BACKENDS or effort not in EFFORTS or len(model) > 100:
+            raise Rejected("Modelo ou esforço inválido.", 422)
+        mission.backend, mission.model, mission.effort = backend, model.strip(), effort  # type: ignore[assignment]
+        self.store.save(mission)
+        self.log(mission, "model_changed", {"backend": backend, "model": mission.model})
 
     async def continue_mission(self, mission: Mission, payload: dict[str, object]) -> None:
         if not mission.pause_id or mission.pause_id != payload.get("pause_id"):
@@ -686,6 +736,10 @@ class Harness:
             self.live.pop(mission.id, None)
 
     async def finish(self, mission: Mission, phase: Phase, error: str | None = None) -> None:
+        for plan in mission.corrections[-1:]:
+            for step in plan.steps:
+                if step.state == "current":
+                    step.state = "stopped"  # the run ended inside this step
         mission.repair = None
         mission.error = error
         mission.pending = None
@@ -798,6 +852,8 @@ class Harness:
         self.observe(usages)
         mission.completed_tasks = 0
         mission.repair = None
+        mission.corrections, mission.validations = [], []  # a new plan starts a new record
+        mission.task_notes, mission.attempt = [], 0
         mission.plan, mission.plan_hash = plan, plan.digest()
         est = plan.estimates
         self.log(
@@ -836,8 +892,6 @@ class Harness:
         """Reuse the last response or request one bounded, tool-free handoff."""
         if delivery := parse_delivery(report):
             return delivery
-        if meter.exceeded():
-            return None
         self.doing(mission, "Preparando o resumo final")
         prompt = (
             f"Mission: {mission.text}\n"
@@ -864,7 +918,8 @@ class Harness:
         plan = mission.plan
         if plan is None or mission.approved_hash != plan.digest():
             raise RuntimeError("Refusing to run a plan that was not approved.")
-        mission.repair = None
+        if not (mission.corrections and mission.corrections[-1].result == "running"):
+            mission.repair = None  # otherwise this run continues a correction plan already begun
         await self.move(mission, "executing")
         settings = self.settings
         workspace = Workspace(
@@ -872,7 +927,7 @@ class Harness:
             commands=settings.allowed_commands,
             command_timeout=settings.command_timeout,
         )
-        meter = Meter(plan.limits)
+        meter = Meter()
         self.live[mission.id] = meter
         toolbox = Toolbox(
             workspace,
@@ -880,6 +935,8 @@ class Harness:
             memory=self.memory,
             on_memory_change=self.refresh_index,
         )
+
+        toolbox.inspected.update({issue.id: issue for issue in mission.inspected})  # on a resume
 
         def cancelled() -> bool:
             return mission.id in self.cancel_flags
@@ -893,6 +950,7 @@ class Harness:
                     mission, f"Executando a tarefa {data['task']} de {total}: {data['title']}"
                 )
             elif kind == "tool":
+                mission.inspected = list(toolbox.inspected.values())  # saved with the next step
                 self.doing(mission, self.activity_text(mission), f"usou {data['name']}")
 
         self.doing(mission, "Preparando a pasta de trabalho e as ferramentas")
@@ -904,8 +962,7 @@ class Harness:
                 )
                 await toolbox.attach(session)
             system = system_prompt(mission, plan, self.memory.context())
-            notes: list[str] = []
-            stopped: str | None = None
+            notes = mission.task_notes  # restored from disk when this run continues an earlier one
             outcome = TaskOutcome("")
             mismatch: dict[str, object] = {}
 
@@ -927,94 +984,130 @@ class Harness:
                 self.write_progress(mission, task.id, task.title, outcome.summary)
                 if outcome.stopped == "cancelled":
                     raise Cancelled
-                if outcome.stopped:
-                    stopped = outcome.stopped
-                    break
                 mission.completed_tasks += 1
                 notes.append(f"{task.title}: {outcome.summary}")
+                self.store.save(mission)  # a finished task stays finished, whatever happens next
             while True:
                 if cancelled():
                     raise Cancelled
-                conflict = reconcile_entry(plan, workspace)
-                if conflict and conflict != mismatch:
-                    emit("entry_contract", conflict)
-                if conflict or not mismatch.get("fixed"):
-                    mismatch = conflict
-                mission.stopped_by = stopped
-                mission.attempt += 1
-                attempt = mission.attempt
-                await self.move(mission, "validating")
-                self.doing(mission, f"Conferindo os critérios de conclusão (tentativa {attempt})")
-                verdict = await validate(
-                    plan, workspace, toolbox.inspected, llm, mission.effort, attempt
-                )
-                if mission.id in self.cancel_flags:
-                    raise Cancelled
-                self.doing(mission, "Finalizando a validação")
-                await asyncio.to_thread(static_checks, workspace, verdict)
-                await capture(
-                    workspace, self.store.memory_path(mission.id), verdict, plan.entry_point
-                )
-                if mission.id in self.cancel_flags:
-                    raise Cancelled
-                if verdict.passed and not stopped:
-                    mission.delivery = await self.close_report(
-                        mission, llm, meter, workspace, notes, outcome.report
+                correction = mission.corrections[-1] if mission.corrections else None
+                if (
+                    correction
+                    and correction.result == "running"
+                    and not all(step.state == "done" for step in correction.steps)
+                ):
+                    # Continuing a correction plan that was interrupted: same plan, same verdict,
+                    # and only the steps that are not done. Nothing is replanned or revalidated.
+                    verdict = mission.validations[-1]
+                    emit("correction_resumed", {"plan": correction.n})
+                else:
+                    conflict = reconcile_entry(plan, workspace)
+                    if conflict and conflict != mismatch:
+                        emit("entry_contract", conflict)
+                    if conflict or not mismatch.get("fixed"):
+                        mismatch = conflict
+                    mission.attempt = attempt = len(mission.validations) + 1
+                    await self.move(mission, "validating")
+                    self.doing(
+                        mission, f"Conferindo os critérios de conclusão (tentativa {attempt})"
                     )
-                if mission.id in self.cancel_flags:
-                    raise Cancelled
-                mission.validations.append(verdict)
-                mission.usage = meter.snapshot()
-                self.store.save(mission)
-                emit("validation", verdict.model_dump(mode="json"))
-                if verdict.passed and not stopped:
-                    break
-                reason = stopped or meter.exceeded()
-                if reason:
-                    mission.stopped_by = reason
-                    await self.pause(mission, f"Parou no limite de segurança: {reason}.")
-                    return
-                if all(r.unverified for r in verdict.failures()):
-                    await self.pause(mission, "Algumas verificações não puderam ser executadas.")
-                    return
-
-                repair = mission.repair = next_repair(mission.validations)
+                    verdict = await validate(
+                        plan, workspace, toolbox.inspected, llm, mission.effort, attempt
+                    )
+                    if mission.id in self.cancel_flags:
+                        raise Cancelled
+                    self.doing(mission, "Finalizando a validação")
+                    await asyncio.to_thread(static_checks, workspace, verdict)
+                    await capture(
+                        workspace, self.store.memory_path(mission.id), verdict, plan.entry_point
+                    )
+                    if mission.id in self.cancel_flags:
+                        raise Cancelled
+                    if verdict.passed:
+                        mission.delivery = await self.close_report(
+                            mission, llm, meter, workspace, notes, outcome.report
+                        )
+                    if mission.id in self.cancel_flags:
+                        raise Cancelled
+                    mission.validations.append(verdict)
+                    if mission.corrections and mission.corrections[-1].result == "running":
+                        mission.corrections[-1].result = "passed" if verdict.passed else "failed"
+                    mission.usage = meter.snapshot()
+                    self.store.save(mission)
+                    emit("validation", verdict.model_dump(mode="json"))
+                    if verdict.passed:
+                        break
+                    if all(r.unverified for r in verdict.failures()):
+                        await self.pause(
+                            mission, "Algumas verificações não puderam ser executadas."
+                        )
+                        return
+                    # Replan: the failed criteria become a new correction plan, shown as the
+                    # active plan and run step by step. Failing validation writes the next one.
+                    correction = CorrectionPlan(
+                        n=len(mission.corrections) + 1,
+                        attempt=verdict.attempt,
+                        steps=[
+                            CorrectionStep(id=i, **step.model_dump())
+                            for i, step in enumerate(correction_steps(mission.validations), start=1)
+                        ],
+                    )
+                    mission.corrections.append(correction)
+                    self.store.save(mission)
+                    emit("correction_plan", correction.model_dump(mode="json"))
                 await self.move(mission, "executing")
-                emit("repair_start", {**repair.model_dump(), "failed": len(verdict.failures())})
-                self.doing(mission, "Corrigindo o que a validação apontou")
-                if repair.repeated:
-                    # Yield between no-op responses, including deterministic local models.
-                    await asyncio.sleep(min(2.0, 0.1 * repair.repeated))
-                outcome = await run_task(
-                    llm,
-                    toolbox,
-                    plan,
-                    system,
-                    repair_prompt(
-                        verdict,
-                        workspace.listing(),
-                        repair=repair,
-                        plan=plan,
-                        mismatch=mismatch,
-                        last_change=outcome.summary if repair.repeated else "",
-                    ),
-                    meter,
-                    mission.effort,
-                    emit,
-                    cancelled,
-                )
-                emit(
-                    "task_end",
-                    {
-                        "task": 0,
-                        "summary": outcome.summary,
-                        "stopped": outcome.stopped,
-                        "meter": meter.snapshot(),
-                    },
-                )
-                if outcome.stopped == "cancelled":
-                    raise Cancelled
-                stopped = outcome.stopped
+                for step in correction.steps:
+                    if step.state == "done":
+                        continue
+                    step.state = "current"
+                    mission.repair = step
+                    self.store.save(mission)
+                    emit(
+                        "repair_start",
+                        {
+                            **step.model_dump(exclude={"state"}),
+                            "failed": len(verdict.failures()),
+                            "plan": correction.n,
+                            "steps": len(correction.steps),
+                        },
+                    )
+                    self.doing(mission, "Corrigindo o que a validação apontou")
+                    if step.repeated:
+                        # Yield between no-op responses, including deterministic local models.
+                        await asyncio.sleep(min(2.0, 0.1 * step.repeated))
+                    outcome = await run_task(
+                        llm,
+                        toolbox,
+                        plan,
+                        system,
+                        repair_prompt(
+                            verdict,
+                            workspace.listing(),
+                            repair=step,
+                            plan=plan,
+                            mismatch=mismatch,
+                            last_change=outcome.summary if step.repeated else "",
+                        ),
+                        meter,
+                        mission.effort,
+                        emit,
+                        cancelled,
+                    )
+                    emit(
+                        "task_end",
+                        {
+                            "task": 0,
+                            "summary": outcome.summary,
+                            "stopped": outcome.stopped,
+                            "meter": meter.snapshot(),
+                        },
+                    )
+                    if outcome.stopped == "cancelled":
+                        step.state = "stopped"
+                        self.store.save(mission)
+                        raise Cancelled
+                    step.state = "done"
+                    self.store.save(mission)
         mission.usage = meter.snapshot()
         self.observe_run(meter)
         if cancelled() or await self.state.stop_requested(mission.id):

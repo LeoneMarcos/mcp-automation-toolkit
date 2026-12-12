@@ -7,7 +7,7 @@ from ..domain import StrictModel
 from .config import Settings
 from .contract import entry_contract
 from .llm import LLM, ChatMessage, Usage, structured
-from .meter import Calibration, derive_limits, estimate, rough_tokens
+from .meter import Calibration, estimate, rough_tokens
 from .models import (
     CommandSucceeds,
     Criterion,
@@ -121,7 +121,6 @@ def build_plan(
         tasks=tasks,
         criteria=criteria,
         estimates=estimates,
-        limits=derive_limits(tasks, estimates, settings),
     )
 
 

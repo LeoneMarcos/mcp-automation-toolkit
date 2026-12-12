@@ -1,6 +1,20 @@
 "use strict";
 
 const PT = {
+  "Continue": "Continuar",
+  "Continue from the saved point: same approved plan, finished steps and files are kept.": "Continue do ponto salvo: o mesmo plano aprovado, os passos já feitos e os arquivos continuam como estavam.",
+  "Change the model for the remaining steps · ": "Trocar o modelo dos próximos passos · ",
+  "Model updated for the next steps.": "Modelo atualizado para os próximos passos.",
+  "Use for the next steps": "Usar nos próximos passos",
+  "Applies to the remaining steps and corrections of this mission.": "Vale para os passos e correções que ainda faltam nesta missão.",
+  "Speed ": "Velocidade ",
+  "No usage limits: the mission runs until every criterion passes or you stop it.": "Sem limite de uso: a missão segue até todos os critérios passarem ou você parar.",
+  "Correction plan ": "Plano de correção ",
+  "Original plan": "Plano original",
+  "In progress": "Em andamento",
+  "step": "passo",
+  "steps": "passos",
+  "title": "título",
   "Paused": "Pausada",
   "Resume": "Retomar",
   "Mission paused": "Missão pausada",
@@ -15,7 +29,6 @@ const PT = {
   "Isolate the cause": "Isolar a causa",
   "Break into smaller steps": "Dividir em etapas menores",
   "Try a different implementation": "Testar outra implementação",
-  "Resume in the same folder with a fresh budget under the approved limits.": "Retome na mesma pasta, renovando os limites de uso aprovados no plano.",
   "Resume planning. Execution still requires your approval.": "Retome o planejamento. A execução ainda depende da sua aprovação.",
   "Checked": "Verificado",
   "Static check": "Verificação estática",
@@ -170,8 +183,6 @@ const PT = {
   "Goal": "Objetivo",
   "Assumptions · ": "Premissas: ",
   "Completion criteria": "Como vou saber que terminou",
-  "Safety limits · ": "Limites de segurança: ",
-  " actions. Speed ": " ações. Velocidade ",
   "measured on this machine": "medida nesta máquina",
   "default": "padrão",
   "Approve and run": "Aprovar e executar",
@@ -221,7 +232,7 @@ const PT = {
   "), superseded by the revision.": "), substituído pelo ajuste.",
   "Plan approved. Starting execution.": "Você aprovou o plano. Começando a execução.",
   "Actions": "Ações",
-  "My Harness restarted and resumed this mission.": "O harness reiniciou no meio do trabalho; a missão foi retomada.",
+  "My Harness restarted. This mission was interrupted and can continue from the saved point.": "O harness reiniciou no meio do trabalho. A missão foi interrompida e pode continuar do ponto salvo.",
   "Paused for your answers": "Parado: esperando suas respostas",
   "Paused for plan approval": "Parado: esperando sua aprovação do plano",
   "Stopped before completion": "Parou sem concluir",
@@ -267,7 +278,7 @@ const PT = {
   "Execution plan": "Plano de execução",
   "Delete mission?": "Excluir missão?",
   "Delete mission": "Excluir missão",
-  "This permanently removes the history and notifications. Workspace files and schedules are kept.": "O histórico e os avisos serão excluídos permanentemente. Os arquivos da missão e os agendamentos serão mantidos.",
+  "This permanently removes the history and notifications, and deletes the mission folder with every file produced there. Schedules are kept.": "O histórico e os avisos serão excluídos permanentemente, e a pasta da missão será apagada com todos os arquivos produzidos nela. Os agendamentos serão mantidos.",
   "Thinking": "Pensando",
   "Done": "Feita",
   "Current": "Atual",
@@ -350,16 +361,9 @@ const messages = [
   [/^Alguns critérios/, "Some criteria still failed after corrections."],
 ];
 function stopReason(value) {
-  if (locale === "en") return value;
-  return value.replace(/^time limit/, "limite de tempo").replace(/^token limit/, "limite de tokens")
-    .replace(/^tool-call limit/, "limite de ações").replace(/^round limit/, "limite de rodadas")
-    .replace(/^cancelled$/, "cancelada");
+  return locale === "en" ? value : value.replace(/^cancelled$/, "cancelada");
 }
 function serverMessage(text) {
-  if (text.startsWith("Parou no limite de segurança: ")) {
-    const reason = stopReason(text.slice(text.indexOf(":") + 2));
-    return locale === "en" ? "Safety stop · " + reason : "Limite de segurança · " + reason;
-  }
   for (const [pattern, english] of messages) {
     const match = text.match(pattern);
     if (match) return locale === "pt-BR" ? text : english.replace("$1", () => match[1]);

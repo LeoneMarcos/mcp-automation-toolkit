@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from test_harness_flow import LONG, Scripted, call, offline_factory, settings
 
 from issue_brief.harness.config import Effort
-from issue_brief.harness.llm import ChatMessage, Reply
+from issue_brief.harness.llm import BackendError, ChatMessage, Reply
 from issue_brief.harness.mission import Harness
 from issue_brief.harness.models import Mission
 from issue_brief.harness.workspace import Workspace
@@ -70,7 +70,7 @@ def test_a_mission_mid_scoping_resumes_after_a_restart(tmp_path: Path) -> None:
     run(scenario)
 
 
-def test_an_interrupted_execution_asks_for_approval_again_not_silently_rerun(
+def test_an_interrupted_execution_offers_continue_and_never_asks_approval_again(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
@@ -103,13 +103,15 @@ def test_an_interrupted_execution_asks_for_approval_again_not_silently_rerun(
         async with third.running():
             await third.idle()
             again = third.get(mission.id)
-            assert again.phase == "awaiting_approval" and again.approved_hash is None
-            assert again.pending is not None and again.pending.id != old.id
-            assert not third.store.workspace_path(
-                mission.id
-            ).exists()  # the old event did not run it
-            await until(lambda: kinds_has(third, "approval_needed", 2))
-            await approve(third, again)
+            # interrupted, with Continue; the approval stands and is never asked for again
+            assert again.phase == "paused" and again.pause_id
+            assert again.approved_hash == mission.plan_hash and again.pending is None
+            assert again.error and "reinício" in again.error
+            assert not third.workspace_dir(again).exists()  # the old event did not run it
+            await until(lambda: kinds_has(third, "mission_paused", 1))
+            assert "approval_needed" in await kinds(third)  # only the one before the crash
+            assert (await kinds(third)).count("approval_needed") == 1
+            await third.resume(mission.id, again.pause_id)
             await until(lambda: third.get(mission.id).phase == "done")
 
     async def kinds_has(h: Harness, kind: str, count: int) -> bool:
@@ -241,16 +243,17 @@ def test_clarification_questions_notify_once(tmp_path: Path) -> None:
 
 def test_pauses_are_reported_with_a_reason(tmp_path: Path) -> None:
     def act(messages: Sequence[ChatMessage]) -> ChatMessage:
-        return ChatMessage(role="assistant", content="done")
+        raise BackendError("Cannot reach Ollama at http://127.0.0.1:11434.")  # not a budget
 
     async def scenario() -> None:
-        h = harness_for(tmp_path, Scripted(act), max_tokens=1)
+        h = harness_for(tmp_path, Scripted(act))
         async with h.running():
             mission = await to_approval(h)
             await approve(h, mission)
             await until(_has(h, "mission_paused"))
             (paused,) = [m for m in await h.state.all_messages() if m.kind == "mission_paused"]
-            assert "limite" in paused.body.lower()  # the reason, in the UI's language
+            body = paused.body.lower()  # the reason, in the UI's language, plus the link
+            assert ("ollama" in body or "deu errado" in body) and "?mission=" in body
 
     run(scenario)
 

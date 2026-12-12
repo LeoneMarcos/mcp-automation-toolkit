@@ -12,9 +12,10 @@ TOKEN = "t0ken"
 HEADERS = {"x-harness-token": TOKEN}
 
 
-def with_server(tmp_path: Path, scenario, **changes):  # type: ignore[no-untyped-def]
+def with_server(tmp_path: Path, scenario, llm=None, **changes):  # type: ignore[no-untyped-def]
     harness = Harness(
-        Settings(home=tmp_path / "home", issues=EXAMPLE, **changes), llm_factory=offline_factory()
+        Settings(home=tmp_path / "home", issues=EXAMPLE, **changes),
+        llm_factory=offline_factory(llm),
     )
     app = create_harness_app(harness, TOKEN, EXAMPLE)
 

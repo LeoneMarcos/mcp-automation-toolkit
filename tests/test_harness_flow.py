@@ -65,7 +65,7 @@ def test_closed_scope_goes_straight_to_a_plan_that_waits_for_approval(tmp_path: 
     async def scenario(h: Harness) -> None:
         mission = await open_mission(h)
         seen.append(mission)
-        assert not h.store.workspace_path(mission.id).exists()  # nothing ran yet
+        assert not h.workspace_dir(mission).exists()  # nothing ran yet
 
     drive(tmp_path, scenario)
     mission = seen[0]
@@ -74,8 +74,7 @@ def test_closed_scope_goes_straight_to_a_plan_that_waits_for_approval(tmp_path: 
     plan = mission.plan
     assert plan is not None and plan.estimates.task_count == len(plan.tasks) == 3
     assert plan.estimates.seconds > 0 and plan.estimates.tokens > 0
-    assert plan.limits.seconds > 5 * plan.estimates.seconds - 1  # backstops have slack
-    assert plan.limits.tokens >= 5 * plan.estimates.tokens
+    assert plan.limits is None  # there is no budget in a plan
 
 
 def test_open_scope_asks_choice_questions_then_plans(tmp_path: Path) -> None:
@@ -107,7 +106,7 @@ def test_full_run_passes_the_single_validation_gate(tmp_path: Path) -> None:
     assert mission.phase == "done", mission.error
     assert len(mission.validations) == 1 and mission.validations[0].passed
     assert mission.usage["tool_calls"] > 0 and mission.usage["tokens"] > 0
-    workspace = harness.store.workspace_path(mission.id)
+    workspace = Path(mission.workspace)
     assert (workspace / "report.json").is_file() and (workspace / "brief.md").is_file()
     progress = harness.store.memory_path(mission.id) / "progress.md"
     assert progress.read_text().count("- task") == 3
@@ -125,7 +124,7 @@ def test_nothing_runs_without_a_matching_approval(tmp_path: Path) -> None:
             await h.approve(mission.id, "nope", mission.plan_hash)
         await h.idle()
         assert h.get(mission.id).phase == "awaiting_approval"
-        assert not h.store.workspace_path(mission.id).exists()
+        assert not h.workspace_dir(h.get(mission.id)).exists()
         with pytest.raises(RuntimeError):  # the code-level gate, even if an event slipped through
             await h.execute(h.get(mission.id))
 
@@ -198,7 +197,7 @@ def test_repairs_continue_and_switch_strategy_until_the_gate_passes(tmp_path: Pa
         if prompt.startswith("Task 3"):
             return ChatMessage(role="assistant", content="skipped the brief")
         if prompt.startswith("Task 0"):
-            if len(messages) == 2:
+            if len(messages) == 2 and "Focus on [c2]" in prompt:
                 prompts.append(prompt)
                 if len(prompts) == 5:
                     return call("write_file", path="brief.md", content="# Issue brief\n- fixed\n")
@@ -209,18 +208,19 @@ def test_repairs_continue_and_switch_strategy_until_the_gate_passes(tmp_path: Pa
         mission = await approve(h, await open_mission(h))
         assert mission.phase == "done"
         assert [v.passed for v in mission.validations] == [False] * 5 + [True]
-        repairs = [e.data for e in h.store.events(mission.id) if e.kind == "repair_start"]
+        starts = [e.data for e in h.store.events(mission.id) if e.kind == "repair_start"]
+        assert [s["plan"] for s in starts] == [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]  # one step per failure
+        repairs = [s for s in starts if s["criterion"] == "c2"]
         assert [r["attempt"] for r in repairs] == [2, 3, 4, 5, 6]
         assert [r["strategy"] for r in repairs[:4]] == ["direct", "isolate", "split", "replace"]
         assert repairs[-1]["repeated"] == 4
-        assert all(r["criterion"] == "c2" for r in repairs)
         assert all("brief.md was not created" in prompt for prompt in prompts)
         assert "Previous result" in prompts[1]
 
     drive(tmp_path, scenario, llm=Scripted(act))
 
 
-def test_repair_sends_back_only_the_failed_criterion_and_then_passes(tmp_path: Path) -> None:
+def test_a_correction_plan_sends_back_the_failed_criteria_and_then_passes(tmp_path: Path) -> None:
     repairs: list[str] = []
 
     def act(messages: Sequence[ChatMessage]) -> ChatMessage:
@@ -246,24 +246,10 @@ def test_repair_sends_back_only_the_failed_criterion_and_then_passes(tmp_path: P
     first, second = mission.validations
     assert not first.passed and second.passed
     assert [r.id for r in first.failures()] == ["c2", "c3"]  # brief.md missing; c1 passed
-    assert len(repairs) == 1
+    assert len(repairs) == 2  # one step per failed criterion, c2 then c3
+    assert "Focus on [c2]" in repairs[0] and "Focus on [c3]" in repairs[1]
     assert "brief.md" in repairs[0] and "report.json" not in repairs[0].split("Workspace now")[0]
-
-
-def test_backstops_stop_a_runaway_and_the_gate_still_reports(tmp_path: Path) -> None:
-    def act(messages: Sequence[ChatMessage]) -> ChatMessage:
-        return call("list_files")  # never finishes a task
-
-    out: list[Mission] = []
-
-    async def scenario(h: Harness) -> None:
-        out.append(await approve(h, await open_mission(h)))
-
-    drive(tmp_path, scenario, llm=Scripted(act), max_rounds_per_task=5, max_tool_calls=100)
-    mission = out[0]
-    assert mission.phase == "paused" and mission.stopped_by is not None
-    assert "round limit" in mission.stopped_by
-    assert len(mission.validations) == 1  # no retries after a backstop
+    assert len(mission.corrections) == 1 and mission.corrections[0].result == "passed"
 
 
 def test_resource_signal_is_visible_to_the_agent(tmp_path: Path) -> None:
@@ -276,10 +262,19 @@ def test_resource_signal_is_visible_to_the_agent(tmp_path: Path) -> None:
         return call("list_files")
 
     async def scenario(h: Harness) -> None:
-        await approve(h, await open_mission(h))
+        mission = await open_mission(h)
+        assert mission.pending is not None
+        await h.approve(mission.id, mission.pending.id, mission.plan_hash or "")
+        for _ in range(200):
+            if seen:
+                break
+            await asyncio.sleep(0.05)
+        await h.cancel(mission.id)  # this scripted model never fixes anything; the user stops it
+        await h.idle()
 
-    drive(tmp_path, scenario, llm=Scripted(act), max_tool_calls=3)
-    assert seen and "[resources] time" in seen[0] and "hard limit" in seen[0]
+    drive(tmp_path, scenario, llm=Scripted(act))
+    assert seen and "[resources] time" in seen[0] and "no limit" in seen[0]
+    assert "hard limit" not in seen[0]
     assert "tokens" in seen[0] and "tool calls" in seen[0]
 
 

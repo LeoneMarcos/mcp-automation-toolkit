@@ -95,9 +95,22 @@
           <span>Execution plan</span><span id="progress" class="meta ml-auto"></span>
           <svg class="icon size-4" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
         </summary>
-        <ol id="steps"></ol>
+        <div id="steps"></div>
       </details>
       <div id="repairProgress" role="status" class="mx-auto mt-2 max-w-3xl rounded-xl bg-muted px-4 py-2 text-sm" hidden></div>
+    </div>
+    <div class="shrink-0 px-3" id="folderBar" hidden>
+      <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-2 py-2 text-[13px]">
+        <svg class="icon size-4 shrink-0" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg>
+        <code id="folderPath" class="path min-w-0 flex-1 break-all select-all" title="Mission folder"></code>
+        <button id="folderOpen" class="btn btn-outline btn-sm" type="button">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span>Open folder</span>
+        </button>
+        <button id="folderCopy" class="btn btn-ghost btn-sm" type="button">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#copy"/></svg><span>Copy</span>
+        </button>
+        <p id="folderErr" class="error w-full" role="alert"></p>
+      </div>
     </div>
     <main id="scroller" class="min-h-0 flex-1 overflow-y-auto">
       <section id="welcome" class="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10">
@@ -164,6 +177,10 @@
                 <span class="label">Effort</span>
                 <div id="effort" class="segmented" role="radiogroup" aria-label="Effort"></div>
                 <p class="hint">Higher effort allows more thinking time and more rounds per task.</p>
+              </div>
+              <div id="modelApplyBox" hidden>
+                <button id="modelApply" class="btn btn-sm" type="button">Use for the next steps</button>
+                <p class="hint">Applies to the remaining steps and corrections of this mission.</p>
               </div>
             </div>
           </div>
@@ -285,7 +302,7 @@
   <div class="space-y-4 p-5">
     <h2 id="deleteTitle" class="font-semibold">Delete mission?</h2>
     <p id="deleteTopic" class="line-clamp-3 text-sm break-all"></p>
-    <p class="text-sm text-muted-foreground">This permanently removes the history and notifications. Workspace files and schedules are kept.</p>
+    <p class="text-sm text-muted-foreground">This permanently removes the history and notifications, and deletes the mission folder with every file produced there. Schedules are kept.</p>
     <p id="deleteError" class="error" role="alert"></p>
     <div class="flex justify-end gap-2">
       <button type="button" class="btn btn-outline" id="keep" autofocus>Cancel</button>
