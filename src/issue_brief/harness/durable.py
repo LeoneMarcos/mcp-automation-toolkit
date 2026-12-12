@@ -212,6 +212,18 @@ class DurableState:
             self.wake.set()
         return added
 
+    async def stop_requested(self, mission_id: str) -> bool:
+        return bool(
+            await self.db.run(
+                lambda cx: cx.q(
+                    "SELECT 1 FROM harness_inbox WHERE mission_id = ? "
+                    "AND type = 'mission.cancelled' "
+                    "AND status = 'pending'",
+                    (mission_id,),
+                )
+            )
+        )
+
     async def claim(self) -> InboxEvent | None:
         now = self.clock()
         skip = " FOR UPDATE SKIP LOCKED" if self.db.pg else ""

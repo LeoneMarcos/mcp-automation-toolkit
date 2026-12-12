@@ -73,7 +73,9 @@ def open_folder(folder: Path) -> None:
         subprocess.run([command, str(folder)], check=True, timeout=8, capture_output=True)
 
 
-async def capture(workspace: Workspace, memory: Path, verdict: ValidationResult) -> None:
+async def capture(
+    workspace: Workspace, memory: Path, verdict: ValidationResult, entry: str = ""
+) -> None:
     """Run the web entry point inside the existing gate. Missing evidence cannot pass."""
     try:
         pages = [
@@ -83,7 +85,11 @@ async def capture(workspace: Workspace, memory: Path, verdict: ValidationResult)
         ]
         if not pages:
             return
-        name = min(pages, key=lambda p: (Path(p).name.lower() != "index.html", p.count("/"), p))
+        name = (
+            entry
+            if entry in pages
+            else min(pages, key=lambda p: (Path(p).name.lower() != "index.html", p.count("/"), p))
+        )
         bundle = {"entry": name, "files": snapshot(workspace, name)}
         png, errors = await asyncio.to_thread(render, json.dumps(bundle).encode())
         memory.mkdir(parents=True, exist_ok=True)

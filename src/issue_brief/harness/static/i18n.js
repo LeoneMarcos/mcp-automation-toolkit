@@ -1,6 +1,22 @@
 "use strict";
 
 const PT = {
+  "Paused": "Pausada",
+  "Resume": "Retomar",
+  "Mission paused": "Missão pausada",
+  "Mission resumed": "Missão retomada",
+  "Entry point": "Ponto de entrada",
+  "Expected ": "Esperado · ",
+  " · found ": " · encontrado · ",
+  " · name corrected": " · nome corrigido",
+  "Strategy changed · ": "Mudança de estratégia · ",
+  "Strategy · ": "Estratégia · ",
+  "Targeted fix": "Correção pontual",
+  "Isolate the cause": "Isolar a causa",
+  "Break into smaller steps": "Dividir em etapas menores",
+  "Try a different implementation": "Testar outra implementação",
+  "Resume in the same folder with a fresh budget under the approved limits.": "Retome na mesma pasta, renovando os limites de uso aprovados no plano.",
+  "Resume planning. Execution still requires your approval.": "Retome o planejamento. A execução ainda depende da sua aprovação.",
   "Checked": "Verificado",
   "Static check": "Verificação estática",
   "Not verified": "Não verificado",
@@ -292,7 +308,7 @@ translatePage();
 function noticeTitle(kind) {
   return T({
     approval_needed: "Approval required", input_needed: "Answers needed",
-    mission_done: "Mission completed", mission_failed: "Mission failed",
+    mission_paused: "Mission paused", mission_done: "Mission completed", mission_failed: "Mission failed",
     approval_reminder: "Approval reminder",
   }[kind] || "Notifications");
 }
@@ -328,6 +344,7 @@ const messages = [
   [/^O modelo local não conseguiu/, "Invalid model response after retry. Try higher effort or a larger model."],
   [/^O servidor do modelo/, "Local model error. Check the server log."],
   [/^Algo deu errado/, "Harness error. Check the server log for details."],
+  [/^Algumas verificações/, "Some checks could not run. Check the validation details before resuming."],
   [/^Interrompida/, "Interrupted by a harness restart."],
   [/^Alguns critérios/, "Some criteria still failed after corrections."],
 ];

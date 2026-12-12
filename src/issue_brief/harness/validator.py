@@ -49,7 +49,9 @@ async def check_mechanical(
         tail = output.strip()[-400:]
         return result(c, code == 0, "exit code 0" if code == 0 else f"exit code {code}: {tail}")
     except WorkspaceError as error:
-        return result(c, False, str(error))
+        return result(c, False, str(error)).model_copy(
+            update={"unverified": str(error).startswith("Command not found on this machine:")}
+        )
     except ValidationError as error:
         first = error.errors()[0]
         where = ".".join(str(p) for p in first["loc"]) or "report"
@@ -59,12 +61,23 @@ async def check_mechanical(
 
 
 async def judge(
-    criteria: list[Judged], workspace: Workspace, llm: LLM, effort: Effort
+    criteria: list[Judged], workspace: Workspace, llm: LLM, effort: Effort, entry: str = ""
 ) -> list[CriterionResult]:
     files, budget = [], JUDGE_TOTAL_CHARS
-    for path in workspace.files_under(workspace.root):
+    paths = workspace.files_under(workspace.root)
+    preferred = {c.path for c in criteria} | {entry}
+    paths.sort(key=lambda p: p.relative_to(workspace.root).as_posix() not in preferred)
+    for path in paths:
         rel = path.relative_to(workspace.root).as_posix()
-        text = workspace.read(rel)[:JUDGE_FILE_CHARS][:budget]
+        text = workspace.read(rel)
+        # Startup and input handling often live at the end of the launcher.
+        limit = min(budget, JUDGE_FILE_CHARS * (2 if rel == entry else 1))
+        if len(text) > limit:
+            text = (
+                text[: limit // 2] + "\n[…]\n" + text[-(limit // 2) :]
+                if limit > 10
+                else text[:limit]
+            )
         budget -= len(text)
         files.append(f"--- {rel}\n{text}")
         if budget <= 0:
@@ -80,7 +93,12 @@ async def judge(
             llm, [ChatMessage(role="user", content=prompt)], JudgeVerdicts, effort=effort
         )
     except BackendError as error:
-        return [result(c, False, f"could not be judged: {error}") for c in criteria]
+        return [
+            result(c, False, f"could not be judged: {error}").model_copy(
+                update={"unverified": True}
+            )
+            for c in criteria
+        ]
     by_id = {v.id: v for v in verdicts.verdicts}
     return [
         result(c, by_id[c.id].passed, by_id[c.id].reason)
@@ -104,6 +122,8 @@ async def validate(
         if not isinstance(c, Judged):
             results[c.id] = await check_mechanical(c, workspace, inspected)
     if judged:
-        results.update({r.id: r for r in await judge(judged, workspace, llm, effort)})
+        results.update(
+            {r.id: r for r in await judge(judged, workspace, llm, effort, plan.entry_point)}
+        )
     ordered = [results[c.id] for c in plan.criteria]
     return ValidationResult(attempt=attempt, passed=all(r.passed for r in ordered), results=ordered)
