@@ -152,7 +152,8 @@ document.body.textContent = player;""",
     good = check(2)
     assert good.passed, good.results
     workspace.write("game.js", 'console.error("startup failed");')
-    assert "startup failed" in check(3).results[-1].detail
+    third = check(3)
+    assert "startup failed" in next(r for r in third.results if r.kind == "browser_runtime").detail
 
 
 def test_static_game_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

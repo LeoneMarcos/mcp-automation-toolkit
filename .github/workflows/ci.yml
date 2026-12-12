@@ -71,6 +71,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Let Chromium keep its sandbox on Ubuntu 24.04 runners
+        # The harness launches Chromium with its sandbox on; the runner's AppArmor policy
+        # blocks the user namespaces it needs. The product code never disables the sandbox.
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install locked dependencies, the visual extra and Chromium
         run: |
           python -m pip install uv==0.13.13
