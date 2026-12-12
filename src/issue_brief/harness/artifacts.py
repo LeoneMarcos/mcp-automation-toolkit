@@ -5,14 +5,17 @@ import base64
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
-from .models import CriterionResult, ValidationResult
+from .models import CriterionResult, Plan, ValidationResult
 from .workspace import MAX_FILE_BYTES, MAX_WORKSPACE_BYTES, Workspace, WorkspaceError
 
 HTML = {".htm", ".html"}
+PNG = b"\x89PNG\r\n\x1a\n"
 IMAGES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -73,10 +76,110 @@ def open_folder(folder: Path) -> None:
         subprocess.run([command, str(folder)], check=True, timeout=8, capture_output=True)
 
 
+GAME = re.compile(
+    r"\b(games?|jogos?|jogar|jog[aá]vel|playable|tetris|snake|pong|breakout|arcade)\b", re.I
+)
+INTERACTIVE = re.compile(
+    r"\b(interactive|interativ\w*|click\w*|cli(?:que|car|ca)\w*|keyboard|teclado|teclas?|"
+    r"arrow keys|setas|score|placar|pontua\w*|controls|controles|play)\b",
+    re.I,
+)
+SEEN = {
+    "canvas": "canvas",
+    "pixels": "screen",
+    "dom": "page text",
+    "input": "field content",
+    "navigation": "navigation",
+}
+HINT_STILL = (
+    "The page renders but does not react. Check that the start handler runs and that the "
+    "loop (requestAnimationFrame or setInterval) updates and redraws the state."
+)
+HINT_GAME = (
+    "The canvas did not redraw after the start and the keys. Check that the game loop keeps "
+    "running and that the keys change the game state."
+)
+
+
+def claims(texts: list[str]) -> str:
+    """What the mission promises: "game", "interactive" or nothing. Silence never passes."""
+    text = "\n".join(texts)
+    if GAME.search(text):
+        return "game"
+    return "interactive" if INTERACTIVE.search(text) else ""
+
+
+def mission_claims(mission_text: str, plan: Plan) -> str:
+    texts = [mission_text, plan.goal, *(c.description for c in plan.criteria)]
+    for task in plan.tasks:
+        texts += [task.title, task.objective, *task.done_when]
+    return claims(texts)
+
+
+def did(actions: list[str]) -> str:
+    parts = []
+    for action in actions:
+        kind, _, value = action.partition(":")
+        if kind == "type":
+            parts.append("typed in a field")
+        elif kind == "click":
+            parts.append(
+                {"canvas": "clicked the canvas", "page": "clicked the page"}.get(
+                    value, f"clicked “{value}”"
+                )
+            )
+        elif kind == "keys":
+            parts.append("pressed arrows, Space, WASD and Enter")
+        elif kind == "wait":
+            parts.append(f"waited {int(value) / 1000:g} s")
+    return "Did: " + " · ".join(parts)
+
+
+def flow_result(flow: dict[str, Any] | None, claim: str) -> CriterionResult:
+    """The verdict of the interaction test, from the facts the renderer observed."""
+
+    def row(passed: bool, lines: list[str], unverified: bool = False) -> CriterionResult:
+        return CriterionResult(
+            id="browser_flow",
+            kind="browser_flow",
+            description="Interaction test",
+            passed=passed,
+            unverified=unverified,
+            detail="\n".join(lines)[:1200],
+        )
+
+    if flow is None:
+        return row(False, ["Browser check unavailable"], unverified=True)
+    if not flow.get("applicable"):
+        return row(True, ["Not applicable: static page with no controls to test"])
+    if flow.get("incomplete"):
+        return row(False, ["Interaction test could not finish"], unverified=True)
+    changed = [SEEN[c] for c in flow.get("changed", []) if c in SEEN]
+    seen = "Seen: " + (", ".join(changed) if changed else "nothing changed")
+    errors = [str(e) for e in flow.get("errors", [])][:8]
+    lines = [did(flow.get("actions", [])), seen]
+    if errors:
+        return row(False, ["Errors during the interaction", *lines, *errors])
+    if not changed:
+        return row(False, ["No observable change after the interaction", *lines, HINT_STILL])
+    if claim == "game" and flow.get("canvas_live") is False:
+        return row(False, ["The game screen stopped changing after the start", *lines, HINT_GAME])
+    return row(True, ["Responded to the interaction", *lines])
+
+
 async def capture(
-    workspace: Workspace, memory: Path, verdict: ValidationResult, entry: str = ""
+    workspace: Workspace,
+    memory: Path,
+    verdict: ValidationResult,
+    entry: str = "",
+    claim: str = "",
 ) -> None:
-    """Run the web entry point inside the existing gate. Missing evidence cannot pass."""
+    """Run the web entry point inside the existing gate. Missing evidence cannot pass.
+
+    An interactive page is also played with: its start control is clicked, keys are pressed and
+    the result is compared with the startup capture. A page that cannot prove it reacts fails.
+    """
+    flow: dict[str, Any] | None = None
     try:
         pages = [
             p.relative_to(workspace.root).as_posix()
@@ -90,15 +193,26 @@ async def capture(
             if entry in pages
             else min(pages, key=lambda p: (Path(p).name.lower() != "index.html", p.count("/"), p))
         )
-        bundle = {"entry": name, "files": snapshot(workspace, name)}
-        png, errors = await asyncio.to_thread(render, json.dumps(bundle).encode())
+        bundle = {
+            "entry": name,
+            "files": snapshot(workspace, name),
+            "flow": True,
+            "claimed": bool(claim),
+        }
+        png, errors, flow = await asyncio.to_thread(render, json.dumps(bundle).encode())
         memory.mkdir(parents=True, exist_ok=True)
         (memory / f"validation-{verdict.attempt}.png").write_bytes(png)
         verdict.screenshot = name
-    except (OSError, WorkspaceError, subprocess.SubprocessError, ValueError):
+        after = base64.b64decode((flow or {}).get("after") or "", validate=True)
+        if after.startswith(PNG):
+            (memory / f"validation-{verdict.attempt}-after.png").write_bytes(after)
+            verdict.after_screenshot = True
+    except (OSError, WorkspaceError, subprocess.SubprocessError, ValueError, KeyError):
         log.warning("Browser check unavailable. Check the visual extra and Chromium installation.")
         verdict.screenshot = ""
+        verdict.after_screenshot = False
         errors = ["Browser check unavailable"]
+        flow = None
     verdict.results.append(
         CriterionResult(
             id="browser_runtime",
@@ -109,7 +223,9 @@ async def capture(
             detail="\n".join(errors) or "No startup errors detected",
         )
     )
-    verdict.passed = verdict.passed and not errors
+    interaction = flow_result(flow, claim)
+    verdict.results.append(interaction)
+    verdict.passed = verdict.passed and not errors and interaction.passed
 
 
 def snapshot(workspace: Workspace, name: str) -> dict[str, tuple[str, str]]:
@@ -129,17 +245,18 @@ def snapshot(workspace: Workspace, name: str) -> dict[str, tuple[str, str]]:
     return files
 
 
-def render(data: bytes) -> tuple[bytes, list[str]]:
+def render(data: bytes) -> tuple[bytes, list[str], dict[str, Any] | None]:
     # Run separately for Windows event-loop compatibility and a hard wall-clock limit.
     result = subprocess.run(
         [sys.executable, "-I", str(Path(__file__).with_name("render.py")), POLICY],
         input=data,
         capture_output=True,
-        timeout=20,
+        timeout=40,  # startup, interaction (about 4 s) and the pixel comparison
         check=True,
     )
     output = json.loads(result.stdout)
     png = base64.b64decode(output["image"], validate=True)
-    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+    if not png.startswith(PNG):
         raise ValueError("Invalid screenshot.")
-    return png, output["errors"]
+    flow = output.get("flow")
+    return png, output["errors"], flow if isinstance(flow, dict) else None

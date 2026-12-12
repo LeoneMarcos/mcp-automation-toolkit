@@ -20,7 +20,7 @@ PNG = b"\x89PNG\r\n\x1a\n"
 def test_previews_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[Path] = []
     monkeypatch.setattr(api, "open_folder", opened.append)
-    monkeypatch.setattr(artifacts, "render", lambda data: (PNG, []))
+    monkeypatch.setattr(artifacts, "render", lambda data: (PNG, [], {"applicable": False}))
 
     async def scenario(c: httpx.AsyncClient, h: Harness) -> None:
         m = await h.create(LONG, "offline", None, None)
@@ -103,6 +103,8 @@ def test_unavailable_browser_cannot_pass_html(
     asyncio.run(artifacts.capture(workspace, memory, verdict))
     assert not verdict.passed and verdict.screenshot == ""
     assert not memory.exists()
+    flow = verdict.results[-1]
+    assert flow.kind == "browser_flow" and flow.unverified and not flow.passed
 
 
 def test_language_catalog_covers_controls() -> None:
@@ -143,8 +145,9 @@ document.body.textContent = player;""",
 
     bad = check(1)
     assert not bad.passed
-    assert "Cannot use import statement outside a module" in bad.results[-1].detail
-    assert "404 · missing.png" in bad.results[-1].detail
+    startup = next(r for r in bad.results if r.kind == "browser_runtime")
+    assert "Cannot use import statement outside a module" in startup.detail
+    assert "404 · missing.png" in startup.detail
     workspace.write("index.html", '<script type="module" src="game.js"></script>')
     good = check(2)
     assert good.passed, good.results

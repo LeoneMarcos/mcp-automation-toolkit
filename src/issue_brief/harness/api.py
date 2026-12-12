@@ -374,15 +374,19 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
         return Response(data, media_type=mime, headers=headers)
 
     @app.get("/harness/missions/{mid}/screenshot", dependencies=read)
-    async def screenshot(mid: str, attempt: int | None = None) -> Response:
+    async def screenshot(mid: str, attempt: int | None = None, view: str = "") -> Response:
         try:
             mission = harness.get(mission_id(mid))
-            if not mission.validations:
+            if not mission.validations or view not in ("", "after"):
                 raise HTTPException(404)
             target = mission.validations[-1].attempt if attempt is None else attempt
-            if not any(v.attempt == target and v.screenshot for v in mission.validations):
+            if not any(
+                v.attempt == target and v.screenshot and (not view or v.after_screenshot)
+                for v in mission.validations
+            ):
                 raise HTTPException(404)
-            path = harness.store.memory_path(mid) / f"validation-{target}.png"
+            suffix = "-after" if view else ""
+            path = harness.store.memory_path(mid) / f"validation-{target}{suffix}.png"
             if path.is_symlink():
                 raise HTTPException(404)
             return Response(path.read_bytes(), media_type="image/png", headers=HEADERS)
