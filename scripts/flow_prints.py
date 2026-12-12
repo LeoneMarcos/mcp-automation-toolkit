@@ -59,6 +59,7 @@ def main() -> None:
     )
     threading.Thread(target=server.run, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
+
     def up() -> bool:
         try:
             return httpx.get(base + "/health").status_code == 200
