@@ -307,6 +307,51 @@ function scopeMessage(summary, assumptions, thought, asking) {
     h("p", { class: "text-sm text-muted-foreground", text: asking ? T("I need a few details before planning.") : T("Ready to plan.") }));
 }
 
+// One question is one fieldset. A choice question lists its options as radios (or checkboxes when
+// the model marked it multiple) plus a last "Another answer" option; that option reveals the one
+// text field and typing in the field selects it. The field is the only free-text mechanism, and
+// what is typed there is the answer, word for word.
+const OTHER = "__other__";
+function questionField(q, submit) {
+  const choices = q.options.length > 0, multi = choices && q.multiple === true;
+  const kind = multi ? "checkbox" : "radio", name = "q-" + q.id;
+  const group = h("fieldset", { class: "space-y-2", "data-id": q.id, "data-multiple": multi ? "true" : "false" },
+    h("legend", { class: "mb-2 text-sm font-medium", text: q.text }),
+    multi ? h("p", { class: "text-[12px] text-muted-foreground", text: T("Select all that apply") }) : null);
+  const free = h("input", { class: "field", type: "text", maxlength: "500", name: name + "-text",
+    placeholder: T("Your answer"), "aria-label": T("Free text answer · ") + q.text, hidden: choices });
+  free.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } };
+  if (!choices) { group.append(free); return group; }
+  let byArrow = false;
+  const option = (value, label) => {
+    const input = h("input", { type: kind, name, value });
+    input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); input.click(); } };
+    group.append(h("label", { class: "choice" }, input, h("span", { text: label })));
+    return input;
+  };
+  for (const o of q.options) option(o, o);
+  const other = option(OTHER, T("Another answer (specify)"));
+  const sync = (focus) => {
+    free.hidden = !other.checked;
+    if (!other.checked) free.value = "";   // text exists only while "Another answer" is selected
+    else if (focus && !byArrow) free.focus();
+  };
+  group.addEventListener("keydown", (e) => { byArrow = e.key.startsWith("Arrow"); });
+  group.addEventListener("pointerdown", () => { byArrow = false; });
+  group.addEventListener("change", () => sync(true));
+  free.oninput = () => { if (!other.checked) other.checked = true; sync(false); };
+  group.append(free);
+  return group;
+}
+
+// The answer the person gave: typed text wins over a pick; a multi-select question gives a list.
+function readAnswer(group) {
+  const text = group.querySelector("input[type=text]").value.trim();
+  const picked = [...group.querySelectorAll("input:checked")].map((i) => i.value).filter((v) => v !== OTHER);
+  if (group.dataset.multiple === "true") return text ? [...picked, text] : picked;
+  return text || picked[0] || "";
+}
+
 function questionCard(questions, live) {
   const card = h("div", { class: "chat-card" }, cardHead("info", T("Questions"), live ? badge(T("Your input needed"), true) : badge(T("Answered"))));
   const body = h("div", { class: "chat-card-body space-y-5" });
@@ -315,32 +360,26 @@ function questionCard(questions, live) {
     card.append(body);
     return agent(card);
   }
-  for (const q of questions) {
-    const group = h("fieldset", { class: "space-y-2", "data-id": q.id }, h("legend", { class: "mb-2 text-sm font-medium", text: q.text }));
-    const other = h("input", { class: "field", type: "text", maxlength: "500",
-      placeholder: q.options.length ? T("Another answer") : T("Your answer"), "aria-label": T("Free text answer · ") + q.text });
-    for (const o of q.options) group.append(h("label", { class: "choice" }, h("input", { type: "radio", name: "q-" + q.id, value: o }), h("span", { text: o })));
-    if (q.options.length) {
-      const radio = h("input", { type: "radio", name: "q-" + q.id, value: "__other__", class: "sr-only", tabindex: "-1" });
-      other.oninput = () => { radio.checked = !!other.value; };
-      group.append(radio);
-    }
-    group.append(other); body.append(group);
-  }
   const err = h("p", { class: "error", role: "alert" });
   const send = h("button", { class: "btn", type: "button" }, icon("arrow-up"), h("span", { text: T("Submit answers") }));
-  send.onclick = async () => {
+  const submit = async () => {
+    if (send.disabled) return;
     const answers = {}; err.textContent = "";
-    for (const q of body.querySelectorAll("fieldset[data-id]")) {
-      const pick = q.querySelector("input[type=radio]:checked"), free = q.querySelector("input[type=text]");
-      const value = pick && pick.value !== "__other__" ? pick.value : free.value.trim();
-      if (!value) { err.textContent = T("Answer every question."); free.focus(); return; }
-      answers[q.dataset.id] = value;
+    for (const group of body.querySelectorAll("fieldset[data-id]")) {
+      const value = readAnswer(group);
+      if (!value.length) {
+        err.textContent = T("Answer every question.");
+        (group.querySelector("input[type=text]:not([hidden])") || group.querySelector("input")).focus();
+        return;
+      }
+      answers[group.dataset.id] = value;
     }
     send.disabled = true;
     try { await api("/missions/" + S.mid + "/answers", "POST", { answers }); poll(); }
     catch (e) { err.textContent = e.message; send.disabled = false; }
   };
+  send.onclick = submit;
+  for (const q of questions) body.append(questionField(q, submit));
   card.append(body, h("div", { class: "chat-card-foot" }, send, err));
   return agent(card);
 }

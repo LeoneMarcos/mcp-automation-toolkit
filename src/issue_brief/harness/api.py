@@ -48,7 +48,12 @@ class NewMission(StrictModel):
 
 
 class Answers(StrictModel):
-    answers: dict[str, Annotated[str, Field(max_length=500)]]
+    # One string per question; a multi-select question sends the list of what was chosen.
+    answers: dict[
+        str,
+        Annotated[str, Field(max_length=500)]
+        | Annotated[list[Annotated[str, Field(max_length=500)]], Field(max_length=8)],
+    ]
 
 
 class Approval(StrictModel):

@@ -87,7 +87,9 @@ cria e altera arquivos apenas dentro de `<base>/<id>/workspace`, mas roda com as
 ## A interface: um chat
 
 A missão inteira é **uma conversa**, em ordem: a sua mensagem (com modelo e pasta logo abaixo), o
-entendimento do escopo e as premissas, as **perguntas** num cartão com opções clicáveis, o **plano**
+entendimento do escopo e as premissas, as **perguntas** num cartão com opções clicáveis (a última, "Outra resposta (especificar)",
+revela o campo de texto; o que você digita ali é a resposta, palavra por palavra; perguntas com
+`"multiple": true` mostram caixas de seleção e enviam uma lista), o **plano**
 num cartão legível (objetivo, tarefas com estimativa, "como vou saber que terminou", limites) com
 **Aprovar e executar** / **Pedir ajuste** / **Cancelar** ali mesmo, a **execução** em blocos por
 tarefa com cada ferramenta usada aparecendo enquanto roda, a **validação** critério por critério e

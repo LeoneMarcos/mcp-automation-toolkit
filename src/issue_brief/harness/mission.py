@@ -381,15 +381,24 @@ class Harness:
         return mission
 
     async def answer(
-        self, mission_id: str, answers: dict[str, str], key: str | None = None
+        self, mission_id: str, answers: dict[str, str | list[str]], key: str | None = None
     ) -> None:
         mission = self.require(mission_id, "clarifying")
-        wanted = {q.id for q in mission.questions}
-        if set(answers) != wanted:
+        wanted = {q.id: q for q in mission.questions}
+        if set(answers) != set(wanted):
             raise Rejected("Responda todas as perguntas.", 422)
-        if any(not a.strip() or len(a) > MAX_ANSWER_CHARS for a in answers.values()):
-            raise Rejected("Cada resposta precisa ter de 1 a 500 caracteres.", 422)
-        clean = {k: v.strip() for k, v in answers.items()}
+        clean: dict[str, str | list[str]] = {}
+        for qid, value in answers.items():
+            if wanted[qid].multiple:  # a list; a lone string is one pick
+                picks = [value] if isinstance(value, str) else value
+                picked = list(dict.fromkeys(a.strip() for a in picks if a.strip()))
+                if not picked or any(len(a) > MAX_ANSWER_CHARS for a in picked):
+                    raise Rejected("Cada resposta precisa ter de 1 a 500 caracteres.", 422)
+                clean[qid] = picked
+            else:
+                if not isinstance(value, str) or not value.strip() or len(value) > MAX_ANSWER_CHARS:
+                    raise Rejected("Cada resposta precisa ter de 1 a 500 caracteres.", 422)
+                clean[qid] = value.strip()
         await self.state.put(
             InboxEvent(
                 type="answers.submitted",
@@ -760,7 +769,10 @@ class Harness:
         answers = payload.get("answers")
         assert isinstance(answers, dict)
         if mission.questions:  # an answer redelivered after a crash is already applied
-            new = exchanges_from(mission, {str(k): str(v) for k, v in answers.items()})
+            new = exchanges_from(
+                mission,
+                {str(k): v if isinstance(v, list) else str(v) for k, v in answers.items()},
+            )
             mission.exchanges += new
             self.log(mission, "answers", {"pairs": [e.model_dump() for e in new]})
         mission.questions = []
