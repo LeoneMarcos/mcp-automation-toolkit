@@ -533,28 +533,46 @@ function pauseCard(m) {
     h("div", { class: "chat-card-foot" }, resume)));
 }
 
+// The harness asked for more evidence before accepting the self-test's conclusion.
+function gapRow(gaps) {
+  return h("div", { class: "tool-row text-destructive" },
+    icon("circle-alert", "relative top-[2px] size-3.5 shrink-0"),
+    h("span", { class: "min-w-0 break-words", text: T("Evidence missing · ") + gaps.map((c) => T(GAP[c] || c)).join("; ") }));
+}
+const GAP = {
+  not_opened: "the page was not opened",
+  no_screenshot: "no screenshot of the page",
+  no_interaction: "its controls were not used",
+  no_screenshot_after_interaction: "no screenshot after using the controls",
+  no_gamepad: "the gamepad was not used",
+  no_tools: "the delivery was not read or run",
+  no_report: "no verification report",
+};
+
+const CONCLUSION = { works: "It works, by my own test", "does not work": "It does not work", "no report": "No verification report" };
+
 function taskGroup(g, running) {
   const tools = g.entries.filter((x) => x.type === "tool").length;
   const stopped = g.end && g.end.stopped;
   const status = !g.end ? (running ? spinner("text-foreground") : icon("circle-pause", "text-muted-foreground"))
     : stopped ? icon("circle-alert", "text-destructive") : icon("circle-check", "text-foreground");
-  const label = g.kind === "repair" ? T("Repair · attempt ") + g.attempt : T("Task ") + g.task + (g.total ? T(" of ") + g.total : "");
+  const label = g.kind === "repair" ? T("Repair · attempt ") + g.attempt : g.kind === "selftest" ? T("Self-test · attempt ") + g.attempt : T("Task ") + g.task + (g.total ? T(" of ") + g.total : "");
   const details = h("details", { class: "group" });
   const summary = h("summary", {}, status,
     h("span", { class: "min-w-0 flex-1" },
       h("span", { class: "block text-[12px] text-muted-foreground", text: label }),
-      h("span", { class: "block truncate font-medium", text: (g.description && T(g.description)) || (g.kind === "repair" ? T("Fixing ") + plural(g.failed, T("criterion"), T("criteria")) : g.title) })),
+      h("span", { class: "block truncate font-medium", text: (g.description && T(g.description)) || (g.kind === "repair" ? T("Fixing ") + plural(g.failed, T("criterion"), T("criteria")) : g.kind === "selftest" ? T("Testing the delivery with my own tools") : g.title) })),
     h("span", { class: "meta shrink-0", text: plural(tools, T("action"), T("actions")) }), icon("chevron-down", "chev"));
   summary.onclick = () => { S.open[g.key] = !details.open; };
   const body = h("div", { class: "group-body" });
   if (g.strategy) body.append(
     h("p", { class: "text-sm font-medium", text: (g.repeated ? T("Strategy changed · ") : T("Strategy · ")) + strategyName(g.strategy) }),
     h("p", { class: "whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground", text: checkDetail({kind:g.check_kind, detail:g.evidence}) }));
-  for (const x of g.entries) body.append(x.type === "tool" ? toolRow(x.d) : h("p", { class: "thinking", text: x.text }));
+  for (const x of g.entries) body.append(x.type === "tool" ? toolRow(x.d) : x.type === "gaps" ? gapRow(x.gaps) : h("p", { class: "thinking", text: x.text }));
   if (running && !g.entries.length && !g.end) body.append(h("p", { class: "text-[13px] text-muted-foreground", text: T("Thinking through the first step…") }));
   if (g.end) {
     body.append(h("div", { class: "border-t pt-2 text-sm" + (stopped ? " text-destructive" : "") },
-      h("span", { class: "font-medium", text: stopped ? T("Stopped · ") : T("Result · ") }), stopped ? stopReason(String(stopped)) : g.end.summary));
+      h("span", { class: "font-medium", text: stopped ? T("Stopped · ") : g.kind === "selftest" ? T("Conclusion · ") : T("Result · ") }), stopped ? stopReason(String(stopped)) : g.kind === "selftest" ? (CONCLUSION[g.end.summary] ? T(CONCLUSION[g.end.summary]) : g.end.summary) : g.end.summary));
   }
   details.append(summary, body);
   details.open = S.open[g.key] ?? !g.end;
@@ -568,7 +586,8 @@ function validationCard(v, last) {
       passed + T(" of ") + v.results.length + T(" criteria")),
     h("ul", { class: "chat-card-body space-y-2.5" }, v.results.map((r) => h("li", { class: "flex gap-2.5" },
       icon(r.unverified ? "circle-pause" : r.passed ? "circle-check" : "circle-x", "mt-[3px] " + (r.passed ? "text-foreground" : "text-destructive")),
-      h("div", { class: "min-w-0 text-sm" }, h("p", { class: "font-medium", text: r.kind === "browser_runtime" ? T("Browser startup") : r.kind === "browser_flow" ? T("Interaction test") : r.kind === "static" ? T("Static check") + " · " + r.description : r.description }), h("p", { class: "whitespace-pre-wrap text-[13px] break-words " + (r.passed ? "text-muted-foreground" : "text-destructive"), text: (r.unverified ? T("Not verified") + " · " : "") + checkDetail(r) }))))));
+      h("div", { class: "min-w-0 text-sm" }, h("p", { class: "font-medium", text: r.kind === "browser_runtime" ? T("Browser startup") : r.kind === "self_test" ? T("Self-test") : r.kind === "browser_flow" ? T("Interaction test") : r.kind === "static" ? T("Static check") + " · " + r.description : r.description }), h("p", { class: "whitespace-pre-wrap text-[13px] break-words " + (r.passed ? "text-muted-foreground" : "text-destructive"), text: (r.unverified ? T("Not verified") + " · " : "") + checkDetail(r) }))))));
+  if (v.selftest) card.append(verificationReport(v));
   if (v.screenshot && v.after_screenshot) {
     // Before/after evidence of the interaction test, side by side.
     const src = "/harness/missions/" + S.mid + "/screenshot?attempt=" + v.attempt;
@@ -589,8 +608,51 @@ function validationCard(v, last) {
   } else if (v.screenshot === "") {
     card.append(h("p", { class: "border-t p-4 text-sm text-muted-foreground", text: T("Screenshot unavailable. Check Playwright and Chromium.") }));
   }
-  const text = v.passed ? T("Checked every completion criterion.") : last ? T("Some criteria were not met.") : T("Some checks failed. I’ll make corrections and check again.");
+  const own = v.selftest && v.selftest.report;
+  const text = v.passed ? (own ? T("The checks passed and my own test concluded that it works.") : T("Checked every completion criterion."))
+    : last ? T("Some criteria were not met.")
+    : own && !own.works ? T("My own test found a problem. I’ll fix what I diagnosed and test again.")
+    : T("Some checks failed. I’ll make corrections and check again.");
   return agent(h("p", { text }), card);
+}
+
+// The executor's verification report, in its own words, with the captures of its session.
+function verificationReport(v) {
+  const st = v.selftest, report = st.report;
+  const box = h("section", { class: "space-y-3 border-t p-4" },
+    h("h4", { class: "text-sm font-semibold", text: T("Verification report") }));
+  if (!report) {
+    box.append(h("p", { class: "text-sm text-muted-foreground", text: st.browser === "unavailable" ? T("Self-test could not run: browser unavailable") : T("No self-test report") }));
+    return box;
+  }
+  const list = (title, lines) => {
+    if (!lines.length) return;
+    box.append(h("div", { class: "space-y-1" },
+      h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T(title) }),
+      h("ul", { class: "list-disc space-y-0.5 pl-5 text-sm" }, lines.map((line) => h("li", { class: "break-words", text: line })))));
+  };
+  list("What I tested", report.tested || []);
+  list("What I observed", report.observed || []);
+  box.append(h("div", { class: "flex gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm" + (report.works ? "" : " border-destructive/30") },
+    icon(report.works ? "circle-check" : "circle-x", "mt-[3px] " + (report.works ? "text-foreground" : "text-destructive")),
+    h("div", { class: "min-w-0" },
+      h("p", { class: "font-medium", text: report.works ? T("Conclusion · it works") : T("Conclusion · it does not work") }),
+      report.diagnosis ? h("p", { class: "whitespace-pre-wrap break-words text-[13px] text-muted-foreground", text: report.diagnosis }) : null)));
+  const steps = st.steps || [];
+  const shots = steps.filter((s) => s.shot);
+  if (shots.length) {
+    const src = (n) => "/harness/missions/" + S.mid + "/screenshot?attempt=" + v.attempt + "&view=shot-" + n;
+    box.append(h("div", { class: "grid grid-cols-2 gap-3" }, shots.slice(0, 6).map((s) => {
+      const before = steps.filter((x) => x.n < s.n && !x.shot && x.tool !== "browser_open").map((x) => x.tool).pop();
+      const caption = T("Capture ") + s.shot + (before ? " · " + T("after ") + T(before) : "");
+      return h("figure", { class: "min-w-0" },
+        h("figcaption", { class: "mb-2 truncate text-[13px] text-muted-foreground", text: caption }),
+        h("a", { href: src(s.shot), target: "_blank", rel: "noopener" },
+          h("img", { src: src(s.shot), class: "aspect-video w-full rounded-lg border", alt: caption })));
+    })));
+  }
+  if (steps.length) box.append(h("p", { class: "text-xs text-muted-foreground", text: plural(steps.length, T("recorded action"), T("recorded actions")) + (st.blocked && st.blocked.length ? " · " + T("evidence requested ") + st.blocked.length + "×" : "") }));
+  return box;
 }
 
 function deliverySummary(m, host, files) {
@@ -618,6 +680,15 @@ function deliverySummary(m, host, files) {
     usage.append(h("p", { class: "text-sm", text: T("Choose a file below or open the mission folder.") }));
   }
   if (report?.notes) section("Notes and limitations", report.notes);
+  const checked = S.events.findLast(e => e.kind === "validation")?.data.selftest?.report;
+  if (checked) {
+    const how = section("How it was verified");
+    const line = (label, items) => items.length && how.append(h("p", { class: "text-sm break-words" },
+      h("span", { class: "font-medium", text: T(label) + ": " }), items.join("; ")));
+    line("Tested", checked.tested || []);
+    line("Observed", checked.observed || []);
+    line("Conclusion", [checked.works ? T("it works") : T("it does not work")]);
+  }
 }
 function webEntry(files, preferred) {
   if (preferred && /\.html?$/i.test(preferred) && files.includes(preferred)) return preferred;
@@ -782,6 +853,13 @@ function items(m, events) {
         legacy(); flush();
         group = { key: "fix-" + e.n, kind: "repair", ...d, entries: [], end: null };
         break;
+      case "selftest_start":
+        legacy(); flush();
+        group = { key: "st-" + e.n, kind: "selftest", attempt: d.attempt, entries: [], end: null };
+        break;
+      case "selftest_blocked":
+        if (group) group.entries.push({ type: "gaps", gaps: d.gaps || [] });
+        break;
       case "tool":
         if (!group) group = { key: "t-" + e.n, kind: "task", task: "", title: T("Actions"), entries: [], end: null };
         group.entries.push({ type: "tool", d });
@@ -841,6 +919,7 @@ function activityText(m) {
   const task = doing.match(/^Executando a tarefa (\d+) de (\d+): ([\s\S]*)/);
   if (task) return T("Task ") + task[1] + T(" of ") + task[2] + " · " + task[3];
   if (m.phase === "validating" && doing.startsWith("Conferindo")) return T("Validation · attempt ") + m.attempt;
+  if (doing.startsWith("Autoteste")) return T("Self-test · attempt ") + m.attempt;
   if (doing.startsWith("Corrigindo") && m.repair) return T("Repair · attempt ") + m.repair.attempt;
   if (doing.startsWith("Corrigindo")) return T("Correcting failed checks");
   if (doing.startsWith("O rascunho")) return T("Retrying with feedback");

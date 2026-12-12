@@ -1,6 +1,49 @@
 "use strict";
 
 const PT = {
+  "Self-test": "Autoteste",
+  "Self-test · attempt ": "Autoteste · tentativa ",
+  "Testing the delivery with my own tools": "Testando a entrega com as minhas ferramentas",
+  "Conclusion · ": "Conclusão · ",
+  "It works, by my own test": "Funciona, pelo meu próprio teste",
+  "It does not work": "Não funciona",
+  "No verification report": "Sem relatório de verificação",
+  "Evidence missing · ": "Falta evidência · ",
+  "the page was not opened": "a página não foi aberta",
+  "no screenshot of the page": "nenhuma captura da página",
+  "its controls were not used": "os controles não foram usados",
+  "no screenshot after using the controls": "nenhuma captura depois de usar os controles",
+  "the gamepad was not used": "o controle (gamepad) não foi usado",
+  "the delivery was not read or run": "a entrega não foi lida nem executada",
+  "no verification report": "nenhum relatório de verificação",
+  "The checks passed and my own test concluded that it works.": "As verificações passaram e o meu próprio teste concluiu que funciona.",
+  "My own test found a problem. I’ll fix what I diagnosed and test again.": "O meu próprio teste encontrou um problema. Vou corrigir o que diagnostiquei e testar de novo.",
+  "Verification report": "Relatório de verificação",
+  "Self-test could not run: browser unavailable": "O autoteste não pôde rodar: navegador indisponível",
+  "No self-test report": "Sem relatório do autoteste",
+  "Works, by the executor's own test": "Funciona, pelo teste do próprio executor",
+  "Does not work": "Não funciona",
+  "What I tested": "O que testei",
+  "What I observed": "O que observei",
+  "Conclusion · it works": "Conclusão · funciona",
+  "Conclusion · it does not work": "Conclusão · não funciona",
+  "Capture ": "Captura ",
+  "after ": "depois de ",
+  "recorded action": "ação registrada",
+  "recorded actions": "ações registradas",
+  "evidence requested ": "evidência pedida ",
+  "How it was verified": "Como foi verificado",
+  "Tested": "Testei",
+  "Observed": "Observei",
+  "Conclusion": "Conclusão",
+  "it works": "funciona",
+  "it does not work": "não funciona",
+  "browser_click": "clique",
+  "browser_keys": "teclas",
+  "browser_type": "digitação",
+  "gamepad_input": "gamepad",
+  "gamepad_connect": "gamepad conectado",
+  "browser_wait": "espera",
   "Continue": "Continuar",
   "Continue from the saved point: same approved plan, finished steps and files are kept.": "Continue do ponto salvo: o mesmo plano aprovado, os passos já feitos e os arquivos continuam como estavam.",
   "Change the model for the remaining steps · ": "Trocar o modelo dos próximos passos · ",
@@ -411,10 +454,13 @@ function flowDetail(d) {
     return T(line);
   }).join("\n");
 }
+const SELF_TEST_DETAILS = ["Self-test could not run: browser unavailable", "No self-test report", "Works, by the executor's own test", "Does not work"];
 function checkDetail(r) {
   const d = r.detail;
   if (r.kind === "browser_runtime" || r.kind === "static") return T(d);
   if (r.kind === "browser_flow") return flowDetail(d);
+  // The self-test row carries the executor's own diagnosis, in its words, or a fixed sentence.
+  if (r.kind === "self_test") return SELF_TEST_DETAILS.includes(d) ? T(d) : d;
   if (locale === "en") return d;
   if (d.startsWith("could not be judged:")) return "Não foi possível avaliar este critério.";
   if (d === "the judge gave no verdict") return "O modelo não deu um parecer.";

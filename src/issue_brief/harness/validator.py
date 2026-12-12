@@ -1,10 +1,14 @@
-"""Phase 4: one validation gate, run once on finished work against the plan's criteria."""
+"""Phase 4, mechanical gates: checks whose feedback is exact and literal.
+
+Files exist, contain a text, a report parses and keeps the evidence rules, a command exits 0.
+A failure returns the literal diagnosis (file, line, error), never an abstract judgement.
+Judged criteria are not graded here or anywhere else: they are the checklist that guides the
+executor's own self-test (selftest.py), and its conclusion counts.
+"""
 
 from pydantic import ValidationError
 
 from ..domain import Issue, Report, check_report
-from .config import Effort
-from .llm import LLM, BackendError, ChatMessage, structured
 from .models import (
     CommandSucceeds,
     Criterion,
@@ -12,15 +16,11 @@ from .models import (
     FileContains,
     FileExists,
     Judged,
-    JudgeVerdicts,
     Plan,
     ReportValid,
     ValidationResult,
 )
 from .workspace import Workspace, WorkspaceError
-
-JUDGE_FILE_CHARS = 3_000
-JUDGE_TOTAL_CHARS = 12_000
 
 
 def result(c: Criterion, passed: bool, detail: str) -> CriterionResult:
@@ -60,70 +60,18 @@ async def check_mechanical(
         return result(c, False, str(error)[:300])
 
 
-async def judge(
-    criteria: list[Judged], workspace: Workspace, llm: LLM, effort: Effort, entry: str = ""
-) -> list[CriterionResult]:
-    files, budget = [], JUDGE_TOTAL_CHARS
-    paths = workspace.files_under(workspace.root)
-    preferred = {c.path for c in criteria} | {entry}
-    paths.sort(key=lambda p: p.relative_to(workspace.root).as_posix() not in preferred)
-    for path in paths:
-        rel = path.relative_to(workspace.root).as_posix()
-        text = workspace.read(rel)
-        # Startup and input handling often live at the end of the launcher.
-        limit = min(budget, JUDGE_FILE_CHARS * (2 if rel == entry else 1))
-        if len(text) > limit:
-            text = (
-                text[: limit // 2] + "\n[…]\n" + text[-(limit // 2) :]
-                if limit > 10
-                else text[:limit]
-            )
-        budget -= len(text)
-        files.append(f"--- {rel}\n{text}")
-        if budget <= 0:
-            break
-    wanted = "\n".join(f"[{c.id}] {c.description}" for c in criteria)
-    prompt = (
-        "Judge each criterion against the files of a finished piece of work. A criterion passes "
-        "only if the files show it is met; give a reason in each criterion’s language.\n\n"
-        f"{wanted}\n\nFiles:\n" + "\n".join(files)
-    )
-    try:
-        verdicts, _ = await structured(
-            llm, [ChatMessage(role="user", content=prompt)], JudgeVerdicts, effort=effort
-        )
-    except BackendError as error:
-        return [
-            result(c, False, f"could not be judged: {error}").model_copy(
-                update={"unverified": True}
-            )
-            for c in criteria
-        ]
-    by_id = {v.id: v for v in verdicts.verdicts}
-    return [
-        result(c, by_id[c.id].passed, by_id[c.id].reason)
-        if c.id in by_id
-        else result(c, False, "the judge gave no verdict")
-        for c in criteria
-    ]
+def checklist(plan: Plan) -> list[str]:
+    """The plan's judged criteria, as the self-test checklist."""
+    return [f"[{c.id}] {c.description}" for c in plan.criteria if isinstance(c, Judged)]
 
 
 async def validate(
-    plan: Plan,
-    workspace: Workspace,
-    inspected: dict[int, Issue],
-    llm: LLM,
-    effort: Effort,
-    attempt: int,
+    plan: Plan, workspace: Workspace, inspected: dict[int, Issue], attempt: int
 ) -> ValidationResult:
-    results: dict[str, CriterionResult] = {}
-    judged = [c for c in plan.criteria if isinstance(c, Judged)]
-    for c in plan.criteria:
-        if not isinstance(c, Judged):
-            results[c.id] = await check_mechanical(c, workspace, inspected)
-    if judged:
-        results.update(
-            {r.id: r for r in await judge(judged, workspace, llm, effort, plan.entry_point)}
-        )
-    ordered = [results[c.id] for c in plan.criteria]
+    """Only the mechanical criteria are gates. Judged ones go to the self-test checklist."""
+    ordered = [
+        await check_mechanical(c, workspace, inspected)
+        for c in plan.criteria
+        if not isinstance(c, Judged)
+    ]
     return ValidationResult(attempt=attempt, passed=all(r.passed for r in ordered), results=ordered)

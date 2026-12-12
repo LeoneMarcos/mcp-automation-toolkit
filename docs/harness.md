@@ -169,46 +169,56 @@ priorizando a entrada HTML aprovada ou, na ausência dela, o `index.html` mais p
 1280 × 720 e até 12 diagnósticos de inicialização, incluindo erros de script, console e 404.
 A observação vai até cerca de 1,2 s após o carregamento.
 
-**Teste de fluxo.** Uma tela parada não gera erro, então renderizar não basta. Logo depois da
-captura de inicialização (o "antes"), se a página tem botões, campos, canvas ou ouvintes de
-teclado, ou se a missão promete interação (jogo, clique, teclado, placar, controles), o harness
-usa a página como alguém que a abre pela primeira vez:
+A validação tem **duas camadas**.
 
-1. digita `12` e Enter no primeiro campo de texto, se houver;
-2. clica no controle de início (botão ou link com start, play, begin, iniciar, jogar, começar,
-   novo jogo, reiniciar); sem ele, no primeiro botão; sem botão, no maior canvas; sem nada disso,
-   no centro da página;
-3. aperta setas, Espaço, W, A, S, D e Enter e espera 2,5 s de tempo real;
-4. tira a captura "depois", sem o efeito do próprio teste (o mouse sai de cima, o foco é
-   retirado e a rolagem volta ao ponto inicial), e compara.
+**1. Portões mecânicos (do harness, inegociáveis).** Só entram aqui checagens cujo feedback é
+exato e literal: sintaxe e parse (JS, Python, JSON), os arquivos do contrato e o ponto de entrada
+aprovado existem, comandos de verificação do plano, a página carrega e os erros de console na
+inicialização. A reprovação devolve o diagnóstico literal (arquivo, linha, erro), nunca um
+julgamento. Enquanto um portão reprova, o plano de correção nasce desses diagnósticos e o modelo
+nem é chamado para testar: não adianta testar uma página que não abre.
 
-Conta como mudança: pixels do canvas principal (mais de 32 com diferença real), pixels do resto
-da página (mais de 64), qualquer mutação do DOM ou do texto visível e o campo digitado mudar
-depois do Enter. O que o próprio teste digitou fica de fora da comparação. O veredito:
+**2. Autovalidação instrumentada (do próprio executor).** Com os portões verdes, o mesmo modelo
+que executou o plano testa a entrega com as ferramentas do harness, e ninguém o avalia de fora.
+Os critérios "julgados" do plano viram o checklist que guia o teste, não notas dadas por outro
+modelo. As ferramentas, disponíveis só nessa fase:
 
-- **Reprovado** se nada mudar, ou se houver erro de console ou de script durante a interação
-  (separado dos erros de inicialização). Numa missão de **jogo** com canvas, o canvas também
-  precisa continuar mudando depois do início: esconder a tela de "Jogar" e parar ali reprova.
-- **Aprovado** se algo mudar sem erros.
-- **Não aplicável** numa página estática (sem controles, sem ouvintes de teclado e sem promessa
-  de interação). Isso nunca reprova a entrega.
-- **Não verificado** sem Playwright/Chromium, como na captura.
+- `browser_open`: serve o artefato localmente, sem rede, e abre no Chromium; responde o título,
+  botões, campos, canvas principal, se a página ouve teclas e se usa a Gamepad API;
+- `browser_screenshot`: salva a captura como evidência da missão e diz quanto da página (e do
+  canvas principal) mudou desde a anterior;
+- `browser_click`, `browser_keys` (com tempo de pressão), `browser_type`, `browser_wait`;
+- `gamepad_connect` e `gamepad_input`: um **gamepad virtual** padrão, conectado pela Gamepad API,
+  com botões (a, b, x, y, start, setas…) e eixos; o harness avisa se a página leu o controle;
+- `browser_console` e `browser_dom` (inspeção do DOM por seletor);
+- as ferramentas gerais de leitura e comando. Escrever arquivos é recusado durante o teste: o que
+  precisa mudar vai no diagnóstico e é corrigido logo depois.
 
-O cartão de validação mostra as duas capturas lado a lado ("Antes da interação" e "Depois da
-interação"), o que foi feito e o que mudou. A reprovação entra no plano de correção como
-qualquer outro critério: o executor recebe o diagnóstico ("nenhuma mudança observável", as
-ações feitas e onde procurar o loop) e a validação roda de novo. O teste prova que a página
-reage, não que ela está certa: animações CSS são congeladas na captura, um elemento que pisca
-sozinho conta como mudança, e regras, placar correto e qualidade visual continuam com os
-critérios do plano.
+O modelo **precisa** registrar uma sessão e responder um **relatório de verificação** nas palavras
+dele: o que testou, o que observou e a conclusão (funciona ou não funciona, com diagnóstico). O
+harness confere só a **evidência**, de forma mecânica: a página foi aberta, houve captura, numa
+página interativa os controles foram usados com captura depois, e numa missão com gamepad o
+gamepad foi usado. Faltando algo, devolve ao modelo exatamente o que falta, na mesma conversa,
+sem limite de tentativas. Numa página estática bastam abrir e capturar.
 
-Falhas entram no fluxo de correção abaixo. Ferramenta indisponível gera **Não verificado**
-e impede a conclusão limpa, sem pedir ao modelo que instale software. As capturas ficam fora
-da pasta de trabalho, em `missions/<id>/memory/validation-<tentativa>.png` (e
-`validation-<tentativa>-after.png` para o "depois" do teste de fluxo).
+A conclusão é do modelo. Se ele conclui que **não funciona**, o plano de correção nasce do
+diagnóstico dele, o executor corrige e a validação roda de novo: portões e um novo autoteste. Se
+conclui que **funciona** e os portões passam, a missão termina, e o resumo final mostra "Como foi
+verificado" com o relatório dele. O cartão de validação mostra o relatório (testei, observei,
+conclusão) e as capturas da sessão.
+
+**Removido:** o juiz externo que pontuava critérios abstratos em linguagem natural e injetava o
+veredito no loop de correção, e o teste de fluxo roteirizado que clicava e apertava teclas por
+conta própria. A máquina do teste de fluxo virou o conjunto de ferramentas do modelo.
+
+Sem Playwright/Chromium, o autoteste fica **Não verificado** e vale a regra de sempre: só com
+verificações indisponíveis restando, a missão pausa e mostra "Algumas verificações não puderam
+ser executadas.", sem pedir ao modelo que instale software. As capturas ficam fora da pasta de
+trabalho, em `missions/<id>/memory/validation-<tentativa>.png` (inicialização) e
+`selftest-<tentativa>-<n>.png` (sessão do executor).
 
 Para gerar as imagens do cartão em `docs/prints/` (só desenvolvimento, com o extra visual):
-`uv run --locked --extra visual python scripts/flow_prints.py`. Para o seletor de modelo aberto
+`uv run --locked --extra visual python scripts/selftest_prints.py`. Para o seletor de modelo aberto
 com dois modelos instalados: `scripts/model_picker_prints.py`. O CI faz o mesmo no job `browser`
 e anexa as imagens como artefato.
 
@@ -231,8 +241,8 @@ A primeira validação é a tentativa 1. Se falhar, o executor recebe os critér
 arquivos, comandos e diagnósticos. A interface mostra a tentativa seguinte, o critério em
 foco e a estratégia. Se a mesma falha persistir sem reduzir a quantidade de pendências,
 a estratégia muda de correção pontual para isolar a causa, dividir em etapas menores e
-trocar a implementação. A partir daí, alterna as três últimas abordagens. Reformular o
-parecer do avaliador sobre o mesmo critério, por si só, não conta como progresso.
+trocar a implementação. A partir daí, alterna as três últimas abordagens. Repetir o mesmo
+diagnóstico do autoteste, por si só, não conta como progresso.
 Cada tentativa volta à validação completa, inclusive para detectar regressões.
 
 **Não há orçamento.** Modelo local não custa dinheiro, então nada interrompe a missão por tokens,
@@ -280,7 +290,7 @@ aceita o que dá para aproveitar sem inventar conteúdo:
 
 | Regra | Onde está no código |
 | --- | --- |
-| Validar o trabalho pronto, uma vez, contra critérios claros; sem revisor por passo | `validator.validate` roda só depois de todas as tarefas. Cada correção recebe evidências em `executor.repair_prompt` e volta à validação completa. |
+| Validar o trabalho pronto, uma vez, contra critérios claros; sem revisor por passo | Os portões mecânicos (`validator.validate`, `checks`, captura de inicialização) rodam só depois de todas as tarefas; depois, o próprio executor testa com as ferramentas de `selftest.py` e conclui. Cada correção recebe o diagnóstico literal dos portões ou o do próprio modelo em `executor.repair_prompt` e volta à validação completa. |
 | Sem boosters nem raciocínio roteirizado; esforço por parâmetro | Os prompts (`skills/*.md`, `executor.py`) são prosa curta, sem IMPORTANT/MUST. O esforço é `low/medium/high`, mapeado para `think` (Ollama) e `reasoning_effort` (LM Studio). |
 | Dar objetivo, razões e critérios de conclusão, não passos | Cada tarefa tem `objective`, `why` e `done_when`. As subtarefas aparecem ao executor como "aspectos cobertos (escopo, não passos; o método é seu)". |
 | Ferramentas gerais simples primeiro | `read_file`, `write_file`, `list_files`, `run_command`, `load_skill`. As únicas ferramentas estreitas são as MCP de issues, que impõem a fronteira somente leitura. |
