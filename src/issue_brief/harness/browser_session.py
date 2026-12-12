@@ -83,7 +83,10 @@ SURVEY = """() => {
   const h = window.__harness;
   const handlers = [window, document, document.body].some((t) => t
     && (t.onkeydown || t.onkeyup || t.onkeypress));
-  const r = canvas ? canvas.getBoundingClientRect() : null;
+  // The canvas's drawing area, without its CSS border.
+  const b = canvas ? canvas.getBoundingClientRect() : null;
+  const r = b && { left: b.left + canvas.clientLeft, top: b.top + canvas.clientTop,
+    width: canvas.clientWidth, height: canvas.clientHeight };
   return {
     title: document.title,
     buttons: buttons.slice(0, 12).map(label).filter(Boolean),
