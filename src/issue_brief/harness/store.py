@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import stat
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -42,7 +43,10 @@ def remove_tree(folder: Path) -> None:
         os.chmod(path, stat.S_IWRITE)  # read-only files, mostly on Windows
         function(path)
 
-    shutil.rmtree(folder, onexc=unlock)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=unlock)
+    else:  # onexc arrived in 3.12
+        shutil.rmtree(folder, onerror=unlock)
 
 
 class LogEvent(StrictModel):
