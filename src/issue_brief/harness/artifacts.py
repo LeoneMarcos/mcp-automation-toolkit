@@ -207,8 +207,12 @@ async def capture(
         if after.startswith(PNG):
             (memory / f"validation-{verdict.attempt}-after.png").write_bytes(after)
             verdict.after_screenshot = True
-    except (OSError, WorkspaceError, subprocess.SubprocessError, ValueError, KeyError):
-        log.warning("Browser check unavailable. Check the visual extra and Chromium installation.")
+    except (OSError, WorkspaceError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        stderr = getattr(error, "stderr", b"") or b""
+        log.warning(
+            "Browser check unavailable. Check the visual extra and Chromium installation. %s",
+            stderr.decode(errors="replace")[-600:].strip() if isinstance(stderr, bytes) else "",
+        )
         verdict.screenshot = ""
         verdict.after_screenshot = False
         errors = ["Browser check unavailable"]
