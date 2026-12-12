@@ -182,6 +182,7 @@ class CriterionDraft(StrictModel):
 
 
 class PlanDraft(StrictModel):
+    entry_point: str = Field(default="", max_length=200)
     goal: Annotated[str, Field(min_length=1, max_length=400)]
     tasks: list[TaskDraft] = Field(min_length=1, max_length=12)
     criteria: list[CriterionDraft] = Field(min_length=1, max_length=10)
@@ -296,6 +297,7 @@ class Limits(StrictModel):
 
 
 class Plan(StrictModel):
+    entry_point: str = ""
     goal: str
     assumptions: list[str]
     tasks: list[Task]
@@ -312,7 +314,10 @@ class Plan(StrictModel):
 
     def digest(self) -> str:
         """What a human approves. Any change to the plan changes this hash."""
-        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+        data = self.model_dump(mode="json")
+        if not self.entry_point:
+            data.pop("entry_point")  # pending approvals created before this field existed
+        canonical = json.dumps(data, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
@@ -348,6 +353,7 @@ class JudgeVerdicts(StrictModel):
 
 # --- Mission state ----------------------------------------------------------------------------
 Phase = Literal[
+    "paused",
     "scoping",
     "clarifying",
     "planning",
@@ -382,7 +388,21 @@ class Delivery(StrictModel):
     notes: Annotated[str, Field(max_length=1500)]
 
 
+class Repair(StrictModel):
+    check_kind: str
+    attempt: int
+    criterion: str
+    description: str
+    strategy: str
+    repeated: int
+    evidence: str
+
+
 class Mission(StrictModel):
+    repair: Repair | None = None
+    paused_from: Phase | None = None
+    pause_id: str = ""
+    completed_tasks: int = 0
     delivery: Delivery | None = None
     id: str
     text: str

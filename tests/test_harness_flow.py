@@ -190,24 +190,34 @@ def call(name: str, /, **arguments: object) -> ChatMessage:
     )
 
 
-def test_failed_validation_goes_back_specifically_and_is_bounded(tmp_path: Path) -> None:
+def test_repairs_continue_and_switch_strategy_until_the_gate_passes(tmp_path: Path) -> None:
     prompts: list[str] = []
 
     def act(messages: Sequence[ChatMessage]) -> ChatMessage:
-        prompts.append(messages[1].content)
-        return ChatMessage(role="assistant", content="done")  # never produces any file
-
-    out: list[Mission] = []
+        prompt = messages[1].content
+        if prompt.startswith("Task 3"):
+            return ChatMessage(role="assistant", content="skipped the brief")
+        if prompt.startswith("Task 0"):
+            if len(messages) == 2:
+                prompts.append(prompt)
+                if len(prompts) == 5:
+                    return call("write_file", path="brief.md", content="# Issue brief\n- fixed\n")
+            return ChatMessage(role="assistant", content="attempted brief")
+        return OfflineLLM.execute(messages)
 
     async def scenario(h: Harness) -> None:
-        out.append(await approve(h, await open_mission(h)))
+        mission = await approve(h, await open_mission(h))
+        assert mission.phase == "done"
+        assert [v.passed for v in mission.validations] == [False] * 5 + [True]
+        repairs = [e.data for e in h.store.events(mission.id) if e.kind == "repair_start"]
+        assert [r["attempt"] for r in repairs] == [2, 3, 4, 5, 6]
+        assert [r["strategy"] for r in repairs[:4]] == ["direct", "isolate", "split", "replace"]
+        assert repairs[-1]["repeated"] == 4
+        assert all(r["criterion"] == "c2" for r in repairs)
+        assert all("brief.md was not created" in prompt for prompt in prompts)
+        assert "Previous result" in prompts[1]
 
-    drive(tmp_path, scenario, llm=Scripted(act), validation_retries=2)
-    mission = out[0]
-    assert mission.phase == "failed" and len(mission.validations) == 3  # 1 + 2 retries
-    repairs = [p for p in prompts if p.startswith("Task 0 of 0")]
-    assert len(repairs) == 2
-    assert "report.json" in repairs[0] and "was not created" in repairs[0]
+    drive(tmp_path, scenario, llm=Scripted(act))
 
 
 def test_repair_sends_back_only_the_failed_criterion_and_then_passes(tmp_path: Path) -> None:
@@ -251,7 +261,7 @@ def test_backstops_stop_a_runaway_and_the_gate_still_reports(tmp_path: Path) -> 
 
     drive(tmp_path, scenario, llm=Scripted(act), max_rounds_per_task=5, max_tool_calls=100)
     mission = out[0]
-    assert mission.phase == "failed" and mission.stopped_by is not None
+    assert mission.phase == "paused" and mission.stopped_by is not None
     assert "round limit" in mission.stopped_by
     assert len(mission.validations) == 1  # no retries after a backstop
 
@@ -268,7 +278,7 @@ def test_resource_signal_is_visible_to_the_agent(tmp_path: Path) -> None:
     async def scenario(h: Harness) -> None:
         await approve(h, await open_mission(h))
 
-    drive(tmp_path, scenario, llm=Scripted(act))
+    drive(tmp_path, scenario, llm=Scripted(act), max_tool_calls=3)
     assert seen and "[resources] time" in seen[0] and "hard limit" in seen[0]
     assert "tokens" in seen[0] and "tool calls" in seen[0]
 

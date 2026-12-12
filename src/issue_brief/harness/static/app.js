@@ -20,7 +20,7 @@ function labels() {
   PHASE = {
     scoping: T("Assessing scope"), clarifying: T("Waiting for answers"), planning: T("Building the plan"),
     awaiting_approval: T("Awaiting approval"), executing: T("Executing"), validating: T("Validating"),
-    done: T("Completed"), failed: T("Failed"), cancelled: T("Cancelled"),
+    paused: T("Paused"), done: T("Completed"), failed: T("Failed"), cancelled: T("Cancelled"),
   };
 }
 labels();
@@ -193,10 +193,10 @@ function refreshComposer() {
     new: m ? T("Describe a new mission…") : T("Describe your mission…"),
     revise: T("Request a change to the plan…"),
     answer: T("Answer the questions above"),
-    busy: T("The model is working…"),
+    busy: m?.phase === "paused" ? T("Mission paused") : T("The model is working…"),
   }[md];
-  $("send").hidden = md === "busy";
-  $("stop").hidden = md !== "busy";
+  $("send").hidden = md === "busy" || md === "answer";
+  $("stop").hidden = md !== "busy" && md !== "answer";
   $("send").disabled = S.busy || input.disabled || !input.value.trim();
   $("send").setAttribute("aria-label", md === "revise" ? T("Request plan changes") : T("Start mission"));
 
@@ -381,10 +381,13 @@ function planCard(m, thought) {
     h("div", { class: "space-y-1" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Goal") }), h("p", { class: "font-medium", text: p.goal })),
     p.assumptions.length ? h("p", { class: "text-[13px] text-muted-foreground", text: T("Assumptions · ") + p.assumptions.join(" · ") }) : null,
     tasks,
+    p.entry_point ? h("div", { class: "flex flex-wrap items-baseline gap-x-2 text-sm" },
+      h("span", { class: "font-medium", text: T("Entry point") }),
+      h("code", { class: "break-all", text: p.entry_point })) : null,
     h("div", { class: "space-y-2 rounded-lg bg-muted/60 px-3.5 py-3" },
       h("p", { class: "text-[13px] font-medium", text: T("Completion criteria") }),
       h("ul", { class: "space-y-1" }, p.criteria.map((c) => h("li", { class: "flex gap-2 text-sm" }, icon("check", "mt-[3px] size-3.5 text-muted-foreground"),
-        h("span", { class: "min-w-0" }, c.description, c.path ? h("span", { class: "ml-1.5 font-mono text-[12px] break-all text-muted-foreground", text: c.path }) : null))))),
+        h("span", { class: "min-w-0" }, c.description, (c.path || c.command) ? h("span", { class: "ml-1.5 font-mono text-[12px] break-all text-muted-foreground", text: c.path || c.command }) : null))))),
     h("p", { class: "text-[12px] text-muted-foreground", text: T("Safety limits · ") + fmt(l.seconds) + " · " + num(l.tokens) + " tokens · " +
       l.tool_calls + T(" actions. Speed ") + (e.basis === "measured" ? T("measured on this machine") : T("default")) + ": " + e.tokens_per_second + " tokens/s." }));
   card.append(body);
@@ -416,6 +419,28 @@ function toolRow(d) {
       args ? " " + (args.length > 140 ? args.slice(0, 140) + "…" : args) : "",
       h("span", { class: "text-muted-foreground", text: " · " + (d.ok ? d.ms + " ms" : T("failed")) })));
 }
+function strategyName(strategy) {
+  return {direct: T("Targeted fix"), isolate: T("Isolate the cause"),
+    split: T("Break into smaller steps"), replace: T("Try a different implementation")}[strategy];
+}
+
+function pauseCard(m) {
+  const resume = h("button", { type: "button", class: "btn" }, icon("rotate-ccw"), T("Resume"));
+  resume.onclick = async () => {
+    resume.disabled = true;
+    try { await api("/missions/" + m.id + "/resume", "POST", { pause_id: m.pause_id }); poll(); }
+    catch (e) { toast(e.message); resume.disabled = false; }
+  };
+  return agent(h("div", { class: "chat-card" },
+    cardHead("circle-pause", T("Mission paused")),
+    h("div", { class: "chat-card-body space-y-2" },
+      h("p", { class: "font-medium", text: serverMessage(m.error || "") }),
+      h("p", { class: "text-sm text-muted-foreground", text: m.approved_hash ?
+        T("Resume in the same folder with a fresh budget under the approved limits.") :
+        T("Resume planning. Execution still requires your approval.") })),
+    h("div", { class: "chat-card-foot" }, resume)));
+}
+
 function taskGroup(g, running) {
   const tools = g.entries.filter((x) => x.type === "tool").length;
   const stopped = g.end && g.end.stopped;
@@ -426,12 +451,15 @@ function taskGroup(g, running) {
   const summary = h("summary", {}, status,
     h("span", { class: "min-w-0 flex-1" },
       h("span", { class: "block text-[12px] text-muted-foreground", text: label }),
-      h("span", { class: "block truncate font-medium", text: g.kind === "repair" ? T("Fixing ") + plural(g.failed, T("criterion"), T("criteria")) : g.title })),
+      h("span", { class: "block truncate font-medium", text: g.description || (g.kind === "repair" ? T("Fixing ") + plural(g.failed, T("criterion"), T("criteria")) : g.title) })),
     h("span", { class: "meta shrink-0", text: plural(tools, T("action"), T("actions")) }), icon("chevron-down", "chev"));
   summary.onclick = () => { S.open[g.key] = !details.open; };
   const body = h("div", { class: "group-body" });
+  if (g.strategy) body.append(
+    h("p", { class: "text-sm font-medium", text: (g.repeated ? T("Strategy changed · ") : T("Strategy · ")) + strategyName(g.strategy) }),
+    h("p", { class: "whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground", text: checkDetail({kind:g.check_kind, detail:g.evidence}) }));
   for (const x of g.entries) body.append(x.type === "tool" ? toolRow(x.d) : h("p", { class: "thinking", text: x.text }));
-  if (!g.entries.length && !g.end) body.append(h("p", { class: "text-[13px] text-muted-foreground", text: T("Thinking through the first step…") }));
+  if (running && !g.entries.length && !g.end) body.append(h("p", { class: "text-[13px] text-muted-foreground", text: T("Thinking through the first step…") }));
   if (g.end) {
     body.append(h("div", { class: "border-t pt-2 text-sm" + (stopped ? " text-destructive" : "") },
       h("span", { class: "font-medium", text: stopped ? T("Stopped · ") : T("Result · ") }), stopped ? stopReason(String(stopped)) : g.end.summary));
@@ -475,7 +503,7 @@ function deliverySummary(m, host, files) {
   host.replaceChildren();
   const summary = last?.data.summary;
   section("What was built", report?.built || (summary && summary !== "done" ? summary : m.plan?.goal));
-  const entry = webEntry(files);
+  const entry = webEntry(files, m.plan?.entry_point);
   const usage = section("How to use", report?.usage);
   if (entry) {
     const url = "http://127.0.0.1:8080/" + entry.split("/").map(encodeURIComponent).join("/");
@@ -488,7 +516,8 @@ function deliverySummary(m, host, files) {
   }
   if (report?.notes) section("Notes and limitations", report.notes);
 }
-function webEntry(files) {
+function webEntry(files, preferred) {
+  if (preferred && /\.html?$/i.test(preferred) && files.includes(preferred)) return preferred;
   return files.filter(f => /\.html?$/i.test(f)).sort((a, b) =>
     Number(!/(^|\/)index\.html$/i.test(a)) - Number(!/(^|\/)index\.html$/i.test(b))
     || a.split("/").length - b.split("/").length)[0];
@@ -549,7 +578,7 @@ async function loadFiles(m, box, preview, delivery) {
     box.replaceChildren();
     if (!list.length) { box.append(h("span", { class: "text-[13px] text-muted-foreground", text: T("This folder is empty.") })); return; }
     const displayable = list.filter(f => /\.(html?|png|jpe?g|webp|gif|avif)$/i.test(f));
-    const first = webEntry(displayable) || displayable[0];
+    const first = webEntry(displayable, m.plan?.entry_point) || displayable[0];
     const key = first && m.approved_hash ? (await api("/missions/" + mid + "/preview-key")).key : null;
     if (key) previewFile(mid, key, first, preview);
     for (const f of list) {
@@ -585,12 +614,14 @@ function items(m, events) {
   const running = !!(m.totals && m.totals.running);
   let pending = [], group = null, sawScope = false, sawPlan = false, legacyDone = false;
   const lastScope = events.map((e) => e.kind).lastIndexOf("scope");
+  const lastValidation = events.map(e => e.kind).lastIndexOf("validation");
   const lastPlan = events.map((e) => e.kind).lastIndexOf("plan");
   const take = () => { const t = pending; pending = []; return t; };
   const flush = () => {
     if (!group) return;
     const g = group; group = null;
-    add(g.key, [g.entries.length, !!g.end, running, S.open[g.key]].join("|"), () => taskGroup(g, running));
+    const active = running && !g.interrupted;
+    add(g.key, [g.entries.length, !!g.end, active, S.open[g.key]].join("|"), () => taskGroup(g, active));
   };
   // Missions started before these events existed: show their scope and plan from the record.
   const legacy = () => {
@@ -635,9 +666,18 @@ function items(m, events) {
         legacy(); flush();
         group = { key: "t-" + e.n, kind: "task", task: d.task, title: d.title, total: m.plan ? m.plan.tasks.length : 0, entries: [], end: null };
         break;
+      case "entry_contract":
+        flush();
+        if (d.found.length) add("entry-" + e.n, "1", () => note("file-text",
+          T("Expected ") + d.expected + T(" · found ") + d.found.join(", ") + (d.fixed ? T(" · name corrected") : "")));
+        break;
+      case "resumed":
+        flush(); add("resume-" + e.n, "1", () => note("rotate-ccw", T("Mission resumed")));
+        break;
+      case "paused": if (group) group.interrupted = true; flush(); break;
       case "repair_start":
         legacy(); flush();
-        group = { key: "fix-" + e.n, kind: "repair", attempt: d.attempt, failed: d.failed, entries: [], end: null };
+        group = { key: "fix-" + e.n, kind: "repair", ...d, entries: [], end: null };
         break;
       case "tool":
         if (!group) group = { key: "t-" + e.n, kind: "task", task: "", title: T("Actions"), entries: [], end: null };
@@ -651,7 +691,7 @@ function items(m, events) {
         break;
       case "validation": {
         legacy(); flush();
-        const last = TERMINAL.includes(m.phase) && i === events.map((x) => x.kind).lastIndexOf("validation");
+        const last = (TERMINAL.includes(m.phase) || m.phase === "paused") && i === lastValidation;
         add("v-" + e.n, String(last), () => validationCard(d, last));
         break;
       }
@@ -663,7 +703,9 @@ function items(m, events) {
   const working = !!(group && !group.end && running);
   flush();
   if (m.phase === "clarifying" && lastScope < 0 && m.questions.length) add("q-legacy", "live", () => questionCard(m.questions, true));
-  if (TERMINAL.includes(m.phase)) {
+  if (m.phase === "paused") {
+    add("pause-" + m.pause_id, m.pause_id, () => pauseCard(m));
+  } else if (TERMINAL.includes(m.phase)) {
     add("final", [m.phase, m.error, m.totals.tokens].join("|"), () => finalCard(m));
   } else if (WORKING.includes(m.phase) && !working) {
     const t = pending.slice();
@@ -695,6 +737,8 @@ function activityText(m) {
   const doing = m.activity?.doing || "";
   const task = doing.match(/^Executando a tarefa (\d+) de (\d+): ([\s\S]*)/);
   if (task) return T("Task ") + task[1] + T(" of ") + task[2] + " · " + task[3];
+  if (m.phase === "validating" && doing.startsWith("Conferindo")) return T("Validation · attempt ") + m.attempt;
+  if (doing.startsWith("Corrigindo") && m.repair) return T("Repair · attempt ") + m.repair.attempt;
   if (doing.startsWith("Corrigindo")) return T("Correcting failed checks");
   if (doing.startsWith("O rascunho")) return T("Retrying with feedback");
   if (doing.startsWith("Preparando o resumo")) return T("Writing the summary");
@@ -709,6 +753,18 @@ function renderOverview(m) {
   const box = $("overview");
   box.hidden = !m?.plan || !["executing", "validating"].includes(m.phase);
   if (box.hidden) { box.dataset.id = ""; return; }
+  const progress = $("repairProgress"), fix = m.repair;
+  progress.hidden = !fix;
+  if (fix) {
+    const title = (m.phase === "validating" ? T("Validation · attempt ") : T("Repair · attempt ")) + fix.attempt;
+    const label = title + " · " + strategyName(fix.strategy);
+    if (progress.dataset.label !== label || progress.title !== fix.description) {
+      progress.dataset.label = label;
+      progress.title = fix.description;
+      progress.replaceChildren(h("p", { class: "font-medium", text: label }),
+        h("p", { class: "line-clamp-2 break-words text-muted-foreground", text: fix.description }));
+    }
+  }
   const states = new Map();
   for (const {kind, data} of S.events) {
     if (kind === "approved") states.clear();
@@ -808,6 +864,7 @@ function renderStatus() {
     ic = spinner("size-4"); doing = activityText(m); detail = (a.detail || "").replace(/^usou /, T("Used "));
   } else if (m.phase === "clarifying") { ic = icon("circle-pause", "size-4"); doing = T("Paused for your answers"); }
   else if (m.phase === "awaiting_approval") { ic = icon("circle-pause", "size-4"); doing = T("Paused for plan approval"); }
+  else if (m.phase === "paused") { ic = icon("circle-pause", "size-4"); doing = T("Mission paused"); }
   else if (m.phase === "done") { ic = icon("circle-check", "size-4"); doing = T("Completed"); }
   else if (m.phase === "failed") { ic = icon("circle-x", "size-4 text-destructive"); doing = T("Stopped before completion"); }
   else if (m.phase === "cancelled") { ic = icon("ban", "size-4"); doing = T("Cancelled"); }
@@ -875,7 +932,7 @@ async function poll() {
   if (m && !TERMINAL.includes(m.phase)) S.timer = setTimeout(poll, m.activity || WORKING.includes(m.phase) ? 1000 : 3000);
 }
 
-const LIST_ICON = { done: "circle-check", failed: "circle-x", cancelled: "ban", clarifying: "circle-pause", awaiting_approval: "circle-pause" };
+const LIST_ICON = { paused: "circle-pause", done: "circle-check", failed: "circle-x", cancelled: "ban", clarifying: "circle-pause", awaiting_approval: "circle-pause" };
 async function loadList() {
   try {
     const list = (await api("/missions")).slice(0, 30), box = $("missionList");

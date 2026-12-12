@@ -104,6 +104,7 @@ class Workspace:
         self.root = root.resolve()
         self.commands = frozenset(commands)
         self.command_timeout = command_timeout
+        self.created: set[str] = set()
 
     # -- files --------------------------------------------------------------------------------
     def resolve(self, rel: str) -> Path:
@@ -129,13 +130,16 @@ class Workspace:
         target = self.resolve(rel)
         if target == self.root or target.is_dir():
             raise WorkspaceError("That path is a directory.")
-        existing = target.stat().st_size if target.exists() else 0
+        new = not target.exists()
+        existing = 0 if new else target.stat().st_size
         if self.size() - existing + len(data) > MAX_WORKSPACE_BYTES:
             raise WorkspaceError("Workspace size limit reached.")
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.parent.resolve().is_relative_to(self.root):
             raise WorkspaceError("That path resolves outside the workspace.")
         target.write_bytes(data)
+        if new:
+            self.created.add(target.relative_to(self.root).as_posix())
         return f"Wrote {len(data)} bytes to {rel}"
 
     def size(self) -> int:

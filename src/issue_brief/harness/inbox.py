@@ -15,6 +15,7 @@ EventType = Literal[
     "approval.granted",
     "plan.revision_requested",
     "mission.cancelled",
+    "mission.resumed",
     "timer.followup",
     "timer.schedule",
 ]

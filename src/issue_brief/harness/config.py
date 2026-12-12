@@ -15,7 +15,9 @@ EFFORTS: tuple[str, ...] = get_args(Effort)
 # Cross-platform on purpose (the agent has file tools for everything else). No shell, so no pipes
 # or redirects; no network or VCS tools. Add Unix utilities yourself on Linux/macOS if you want.
 DEFAULT_COMMANDS = "python,python3,py,pytest"
-DEFAULT_NOTIFY = "approval_needed,input_needed,mission_done,mission_failed,approval_reminder"
+DEFAULT_NOTIFY = (
+    "approval_needed,input_needed,mission_done,mission_failed,mission_paused,approval_reminder"
+)
 
 
 def _int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -53,7 +55,6 @@ class Settings:
     max_tokens: int | None = None
     max_tool_calls: int | None = None
     max_rounds_per_task: int | None = None
-    validation_retries: int = 2
     max_clarification_rounds: int = 2
     # Phase 2: durable state and the always-on pieces.
     state_backend: StateBackend = "sqlite"
@@ -117,5 +118,4 @@ class Settings:
             max_tokens=optional("HARNESS_MAX_TOKENS"),
             max_tool_calls=optional("HARNESS_MAX_TOOL_CALLS"),
             max_rounds_per_task=optional("HARNESS_MAX_ROUNDS_PER_TASK"),
-            validation_retries=_int(env, "HARNESS_VALIDATION_RETRIES", 2),
         )

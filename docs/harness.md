@@ -1,14 +1,14 @@
 # My Harness: harness agêntico local
 
 Uma missão passa por quatro tempos. Um agente único executa; um humano aprova o plano; uma
-validação, uma vez, confere o resultado. Tudo roda na sua máquina (Ollama, LM Studio ou o modo
+validação final confere cada versão do resultado. Tudo roda na sua máquina (Ollama, LM Studio ou o modo
 offline determinístico) e nada chama API paga ou de nuvem.
 
 ```text
 missão ─► 1 ESCOPO ─► 2 PLANO ─► (aprovação humana) ─► 3 EXECUÇÃO ─► 4 VALIDAÇÃO FINAL
           perguntas    tarefas,    deferred call        1 agente,      critérios do plano,
-          se aberto    critérios,  approve_plan         1 workspace    1 vez; falhas voltam
-                       estimativas                                     específicas (≤ 2 retries)
+          se aberto    critérios,  approve_plan         1 workspace    falhas voltam com
+                       estimativas                                     evidência para corrigir
 ```
 
 ## Rodar no seu PC
@@ -161,14 +161,45 @@ Encerre com Ctrl+C. Esse servidor serve a pasta inteira e não aplica o isolamen
 Na validação final, o harness confere JSON, compila Python em memória, resolve referências
 locais do HTML e passa JavaScript ao `node --check` por entrada padrão, respeitando o modo
 de cada script. Depois, se houver HTML, o Chromium abre uma cópia em memória sem rede,
-priorizando o `index.html` mais próximo da raiz. Por tentativa, registra uma captura de
+priorizando a entrada HTML aprovada ou, na ausência dela, o `index.html` mais próximo da raiz. Por tentativa, registra uma captura de
 1280 × 720 e até 12 diagnósticos de inicialização, incluindo erros de script, console e 404.
 A observação vai até cerca de 1,2 s após o carregamento. A captura não comprova interação,
 jogabilidade, qualidade visual ou funcionamento de outras páginas.
 
-Falhas entram no fluxo de correção já existente. Ferramenta indisponível gera **Não verificado**
+Falhas entram no fluxo de correção abaixo. Ferramenta indisponível gera **Não verificado**
 e impede a conclusão limpa, sem pedir ao modelo que instale software. As capturas ficam fora
 da pasta de trabalho, em `missions/<id>/memory/validation-<tentativa>.png`.
+
+## Contrato de entrega e correções
+
+Antes da aprovação, o plano mostra o ponto de entrada e os comandos de verificação.
+O campo `entry_point` integra o hash aprovado. Se o modelo omitir a entrada, o harness
+tenta identificá-la pelo comando de inicialização ou por um arquivo inequívoco do plano.
+Por exemplo, `python game_prototype_executable.py` completa um critério de arquivo escrito
+sem a extensão. Se a entrada declarada contradiz o comando direto, o modelo precisa revisar
+o plano antes de apresentá-lo. Projetos sem um arquivo principal podem deixar o campo vazio.
+
+Cada tarefa recebe o caminho acordado e os critérios completos. Antes da validação, se faltar
+a entrada e o executor tiver criado um único candidato convencional, como `main.py` na mesma
+pasta, o harness corrige o nome e registra os dois caminhos. Preserva arquivos anteriores,
+destinos existentes e auxiliares exigidos pelo plano. Quando houver dúvida, devolve os nomes
+esperado e encontrados ao executor para ele ajustar a entrega e as referências.
+
+A primeira validação é a tentativa 1. Se falhar, o executor recebe os critérios pendentes,
+arquivos, comandos e diagnósticos. A interface mostra a tentativa seguinte, o critério em
+foco e a estratégia. Se a mesma falha persistir sem reduzir a quantidade de pendências,
+a estratégia muda de correção pontual para isolar a causa, dividir em etapas menores e
+trocar a implementação. A partir daí, alterna as três últimas abordagens. Reformular o
+parecer do avaliador sobre o mesmo critério, por si só, não conta como progresso.
+Cada tentativa volta à validação completa, inclusive para detectar regressões.
+
+Não há teto de tentativas de correção. A opção antiga `HARNESS_VALIDATION_RETRIES` foi
+removida. Os limites de segurança do plano continuam valendo. Ao esgotar um deles, perder
+a conexão com o modelo ou restarem apenas verificações indisponíveis, a missão fica
+**pausada**. Resolva a causa e escolha **Retomar** para usar a mesma pasta com os mesmos
+limites renovados. A aprovação continua obrigatória e vinculada ao plano. **Parar** registra
+o cancelamento e preserva os arquivos. Só a aprovação de todos os critérios conclui a missão.
+A persistência não garante que o modelo conseguirá satisfazer um requisito impossível.
 
 ## Modelos pequenos e erros
 
@@ -183,7 +214,7 @@ aceita o que dá para aproveitar sem inventar conteúdo:
 - **Uma nova tentativa com os erros específicos.** Se ainda assim não fechar com o esquema, o modelo
   recebe de volta uma linha por problema (`- tasks.0.objective: Field required`) e responde de novo,
   uma vez. A conversa mostra que isso aconteceu.
-- **Erro nunca aparece cru.** Se a segunda resposta também falha, a missão para com uma frase curta
+- **Erro nunca aparece cru.** Se a segunda resposta também falha, a missão pausa com uma frase curta
   ("O modelo local não conseguiu montar um plano completo… Tente de novo; um esforço maior ou um
   modelo maior costuma resolver."). O detalhe técnico (o relatório do Pydantic, a exceção) vai
   **só para o log do servidor**. Erros de conexão com Ollama/LM Studio também viram uma frase
@@ -193,7 +224,7 @@ aceita o que dá para aproveitar sem inventar conteúdo:
 
 | Regra | Onde está no código |
 | --- | --- |
-| Validar o trabalho pronto, uma vez, contra critérios claros; sem revisor por passo | `validator.validate` roda só depois de todas as tarefas. Falhas voltam como um único prompt de reparo com só os critérios reprovados (`executor.repair_prompt`), com no máximo `HARNESS_VALIDATION_RETRIES` (2) retentativas. |
+| Validar o trabalho pronto, uma vez, contra critérios claros; sem revisor por passo | `validator.validate` roda só depois de todas as tarefas. Cada correção recebe evidências em `executor.repair_prompt` e volta à validação completa. |
 | Sem boosters nem raciocínio roteirizado; esforço por parâmetro | Os prompts (`skills/*.md`, `executor.py`) são prosa curta, sem IMPORTANT/MUST. O esforço é `low/medium/high`, mapeado para `think` (Ollama) e `reasoning_effort` (LM Studio). |
 | Dar objetivo, razões e critérios de conclusão, não passos | Cada tarefa tem `objective`, `why` e `done_when`. As subtarefas aparecem ao executor como "aspectos cobertos (escopo, não passos; o método é seu)". |
 | Ferramentas gerais simples primeiro | `read_file`, `write_file`, `list_files`, `run_command`, `load_skill`. As únicas ferramentas estreitas são as MCP de issues, que impõem a fronteira somente leitura. |
@@ -243,7 +274,7 @@ SCHEDULER ──────┘ (timers)                     ▼
 | **Timers** | Tabela separada `harness_timers`. *Follow-up*: lembrete de plano aguardando aprovação (`HARNESS_APPROVAL_REMINDER_MINUTES`, padrão 60; um só por plano; cancelado ao aprovar, revisar ou cancelar). *Schedule*: missão recorrente (mínimo 5 min, até 20). O scheduler faz polling e, **numa só transação**, insere o evento na inbox e avança o timer; uma queda não perde nem duplica o disparo. Execuções perdidas (máquina desligada) não são repetidas em rajada. Um timer nunca inicia uma run por si: só gera um evento. Uma missão agendada só abre uma nova se a anterior já terminou (sem acúmulo). |
 | **Memória** | Diretório `<HARNESS_HOME>/memory/`: `instructions.md` (suas instruções permanentes, editadas só por você, na UI), `index.md` (gerado: notas e ponteiros das últimas missões), `reported.md` (o que já foi avisado, escrito só pelo dispatcher) e `notes/*.md` (notas curtas que o agente salva com `save_note` e lê com `read_memory`). Instruções, índice e "já reportado" entram no início de **toda** run (escopo, plano e execução); as notas são lidas sob demanda. O que fica guardado é só o que não dá para consultar de novo; o resto é ponteiro. O progresso por missão fica em `missions/<id>/memory/progress.md`. O agente não escreve em `instructions.md` nem em `reported.md`, e notas são tratadas como dado, não como instrução. |
 | **Permissões** | A aprovação é uma *deferred tool call*: a run termina com um `approve_plan` pendente (id + hash do plano) e a resposta volta como evento. Só `approval.granted` com o id e o hash exatos retoma a execução, conferido de novo no código. Se o processo cair durante uma execução, a missão **não** é refeita sozinha: volta a `awaiting_approval` com um novo pedido para o mesmo plano. As credenciais ficam fora do ambiente do agente: `run_command` herda um ambiente filtrado (sem `*_DATABASE_URL` nem nada seu), a senha do banco nunca aparece no `repr` das configurações e só chega ao subprocesso MCP por variável de ambiente. Modelos locais não precisam de chave. |
-| **Outbox** | Tabela `harness_outbox` + dispatcher. **Começa quieto:** só avisa (a) plano aguardando aprovação, (b) missão bloqueada por perguntas, (c) resultado final e (d) um lembrete. Nunca há aviso de progresso. Não avisa de um plano que você mesmo acabou de pedir para revisar, nem de cancelamento. Um resultado final torna obsoletos os pedidos anteriores da mesma missão (são descartados, não entregues). Há orçamento por hora (`HARNESS_NOTIFY_MAX_PER_HOUR`, padrão 30), repetição com espera se a entrega falhar e `HARNESS_NOTIFY` para escolher os tipos. A UI lê os avisos entregues (sino, e notificação do navegador se você autorizar). O que foi entregue como resultado vai para `reported.md`. |
+| **Outbox** | Tabela `harness_outbox` + dispatcher. **Começa quieto:** só avisa (a) plano aguardando aprovação, (b) missão bloqueada por perguntas, (c) resultado final, (d) um lembrete e (e) pausa que requer intervenção. Nunca há aviso de progresso. Não avisa de um plano que você mesmo acabou de pedir para revisar, nem de cancelamento. Um resultado final torna obsoletos os pedidos anteriores da mesma missão (são descartados, não entregues). Há orçamento por hora (`HARNESS_NOTIFY_MAX_PER_HOUR`, padrão 30), repetição com espera se a entrega falhar e `HARNESS_NOTIFY` para escolher os tipos. A UI lê os avisos entregues (sino, e notificação do navegador se você autorizar). O que foi entregue como resultado vai para `reported.md`. |
 
 **Escolha do armazenamento:** `HARNESS_STORE=sqlite` (padrão, arquivo `<HARNESS_HOME>/harness.db`, sem Docker) ou
 `HARNESS_STORE=postgres` com `HARNESS_DATABASE_URL`. A interface é a mesma e os testes rodam nas duas. O

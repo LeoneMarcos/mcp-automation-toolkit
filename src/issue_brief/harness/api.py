@@ -73,6 +73,10 @@ class WorkspaceBase(StrictModel):
     path: Annotated[str, Field(max_length=500)] | None = None  # None: back to the default folder
 
 
+class Resume(StrictModel):
+    pause_id: Annotated[str, Field(min_length=1, max_length=40)]
+
+
 class Revision(StrictModel):
     feedback: Annotated[str, Field(max_length=500)]
 
@@ -297,6 +301,10 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     @app.post("/harness/missions/{mid}/revise", dependencies=write, status_code=202)
     async def revise(mid: str, body: Revision) -> dict[str, str]:
         return await act(harness.revise(mission_id(mid), body.feedback))
+
+    @app.post("/harness/missions/{mid}/resume", dependencies=write, status_code=202)
+    async def resume(mid: str, body: Resume) -> dict[str, str]:
+        return await act(harness.resume(mission_id(mid), body.pause_id))
 
     @app.post("/harness/missions/{mid}/cancel", dependencies=write, status_code=202)
     async def cancel(mid: str) -> dict[str, str]:

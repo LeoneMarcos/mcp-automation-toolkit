@@ -194,9 +194,14 @@ def test_bad_json_blocks_the_mission(tmp_path: Path) -> None:
         assert m.pending
         Workspace(h.workspace_dir(m)).write("map.json", "not json")
         await h.approve(m.id, m.pending.id, m.pending.plan_hash)
-        await h.idle()
+        async with asyncio.timeout(15):
+            while not h.get(m.id).repair:
+                await asyncio.sleep(0.05)
         result = h.get(m.id)
-        assert result.phase == "failed"
+        assert result.repair.description == "map.json"
         assert result.validations[-1].failures()[0].description == "map.json"
+        await h.cancel(m.id)
+        await h.idle()
+        assert h.get(m.id).phase == "cancelled"
 
-    with_server(tmp_path, scenario, validation_retries=0)
+    with_server(tmp_path, scenario)

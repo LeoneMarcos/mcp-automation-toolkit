@@ -239,18 +239,18 @@ def test_clarification_questions_notify_once(tmp_path: Path) -> None:
     run(scenario)
 
 
-def test_failures_are_reported_with_a_reason(tmp_path: Path) -> None:
+def test_pauses_are_reported_with_a_reason(tmp_path: Path) -> None:
     def act(messages: Sequence[ChatMessage]) -> ChatMessage:
         return ChatMessage(role="assistant", content="done")
 
     async def scenario() -> None:
-        h = harness_for(tmp_path, Scripted(act), validation_retries=0)
+        h = harness_for(tmp_path, Scripted(act), max_tokens=1)
         async with h.running():
             mission = await to_approval(h)
             await approve(h, mission)
-            await until(_has(h, "mission_failed"))
-            (failed,) = [m for m in await h.state.all_messages() if m.kind == "mission_failed"]
-            assert "critérios" in failed.body.lower()  # the reason, in the UI's language
+            await until(_has(h, "mission_paused"))
+            (paused,) = [m for m in await h.state.all_messages() if m.kind == "mission_paused"]
+            assert "limite" in paused.body.lower()  # the reason, in the UI's language
 
     run(scenario)
 
@@ -324,7 +324,9 @@ def test_the_agent_saves_and_reads_notes_but_cannot_touch_instructions_or_report
         async with h.running():
             mission = await to_approval(h)
             await approve(h, mission)
-            await until(lambda: h.get(mission.id).phase in {"done", "failed"})
+            await until(lambda: bool(h.get(mission.id).validations))
+            await h.cancel(mission.id)
+            await h.idle()
             assert h.memory.instructions().strip() == "Real instructions."
             assert (
                 not h.memory.reported_path.exists()

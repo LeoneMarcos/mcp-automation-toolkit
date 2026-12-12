@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from ..domain import StrictModel
 from .config import Settings
+from .contract import entry_contract
 from .llm import LLM, ChatMessage, Usage, structured
 from .meter import Calibration, derive_limits, estimate, rough_tokens
 from .models import (
@@ -104,6 +105,7 @@ def build_plan(
     allowed = frozenset(settings.allowed_commands)
     tasks = [Task(id=i, **t.model_dump()) for i, t in enumerate(draft.tasks, start=1)]
     criteria = [criterion_from(c, i, allowed) for i, c in enumerate(draft.criteria, start=1)]
+    entry = entry_contract(draft.entry_point, criteria)
     base = (
         EXECUTOR_OVERHEAD_TOKENS
         + rough_tokens(context)
@@ -113,6 +115,7 @@ def build_plan(
     )
     estimates = estimate(tasks, base, calibration)
     return Plan(
+        entry_point=entry,
         goal=draft.goal,
         assumptions=mission.assumptions,
         tasks=tasks,

@@ -7,6 +7,11 @@ matters, what done looks like, and optionally the aspects it covers. The executo
 method inside a task, so describe outcomes and not procedures. Fewer, larger tasks are better than
 many small ones.
 
+Set entry_point to the exact relative filename of the primary deliverable, including extension.
+Use the identical path in task objectives, file checks and any direct launch command.
+Use an empty string only for missions without a single primary file. For interactive applications
+use a bounded smoke-test command that exits on its own instead of waiting for user input.
+
 Completion criteria are checked once, after all tasks, by a validator. Prefer criteria a machine
 can check from the workspace files:
 - file_exists: a file the mission must produce (path).

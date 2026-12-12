@@ -90,7 +90,7 @@ def test_a_plan_from_a_weak_model_reaches_approval_with_titles(tmp_path: Path) -
     assert llm.plan_calls == 1  # accepted at the first answer, no retry needed
 
 
-def test_a_plan_that_never_fits_fails_with_a_friendly_message(
+def test_a_plan_that_never_fits_pauses_with_a_friendly_message(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     out: list[Mission] = []
@@ -105,7 +105,7 @@ def test_a_plan_that_never_fits_fails_with_a_friendly_message(
     with caplog.at_level(logging.INFO, logger="issue_brief.harness"):
         drive(tmp_path, scenario, llm=llm)
     mission = out[0]
-    assert mission.phase == "failed" and mission.error is not None
+    assert mission.phase == "paused" and mission.error is not None
     assert llm.plan_calls == 2  # one retry with the specific errors, then it gives up
     assert "plano" in mission.error and "Tente de novo" in mission.error
     for raw in ("validation error", "Field required", "pydantic", "PlanDraft", "{"):

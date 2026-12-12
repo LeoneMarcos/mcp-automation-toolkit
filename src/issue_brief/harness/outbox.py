@@ -15,12 +15,15 @@ from .durable import DurableState, Message
 
 log = logging.getLogger("issue_brief.harness.outbox")
 FINAL = frozenset({"mission_done", "mission_failed"})
-SUPERSEDED_BY_FINAL = frozenset({"approval_needed", "approval_reminder", "input_needed"})
+SUPERSEDED_BY_FINAL = frozenset(
+    {"approval_needed", "approval_reminder", "input_needed", "mission_paused"}
+)
 DEFAULT_KINDS = (
     "approval_needed",
     "input_needed",
     "mission_done",
     "mission_failed",
+    "mission_paused",
     "approval_reminder",
 )
 

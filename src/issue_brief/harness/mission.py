@@ -22,8 +22,18 @@ from ..agent import server_parameters
 from .artifacts import capture
 from .checks import static_checks
 from .config import BACKENDS, EFFORTS, Backend, Effort, Settings
+from .contract import reconcile_entry
 from .durable import Db, DurableState, Message
-from .executor import CLOSING, parse_delivery, repair_prompt, run_task, system_prompt, task_prompt
+from .executor import (
+    CLOSING,
+    TaskOutcome,
+    next_repair,
+    parse_delivery,
+    repair_prompt,
+    run_task,
+    system_prompt,
+    task_prompt,
+)
 from .inbox import InboxEvent
 from .llm import (
     LLM,
@@ -159,6 +169,7 @@ class Cancelled(Exception):
 
 # What the person sees while the worker handles each kind of request.
 STARTING = {
+    "mission.resumed": "Retomando a missão",
     "mission.created": "Lendo a missão e avaliando o escopo",
     "answers.submitted": "Relendo a missão com as suas respostas",
     "plan.revision_requested": "Refazendo o plano com o seu pedido",
@@ -167,6 +178,7 @@ STARTING = {
 
 PRECONDITIONS: dict[str, frozenset[str]] = {
     # A phase an event can find after a crash is accepted too, so re-delivery resumes the work.
+    "mission.resumed": frozenset({"paused"}),
     "mission.created": frozenset({"scoping", "planning"}),
     "answers.submitted": frozenset({"clarifying", "scoping", "planning"}),
     "plan.revision_requested": frozenset({"awaiting_approval", "planning"}),
@@ -236,8 +248,7 @@ class Harness:
             if mission.phase not in {"executing", "validating"}:
                 continue
             if mission.plan is None:
-                mission.phase, mission.error = "failed", "Interrompida por um reinício do harness."
-                self.store.save(mission)
+                await self.pause(mission, "Interrompida por um reinício do harness.")
                 continue
             mission.approved_hash = None
             mission.phase = "awaiting_approval"
@@ -287,7 +298,7 @@ class Harness:
         while True:  # the single worker: one event at a time, in order
             event = await self.state.get()
             try:
-                await self.handle(event)
+                await self.interruptible(event)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -295,6 +306,30 @@ class Harness:
                 await self.state.fail(event, f"{type(error).__name__}: {error}")
             else:
                 await self.state.done(event)
+
+    async def interruptible(self, event: InboxEvent) -> None:
+        """Observe stops even when another process accepted them or the model is streaming."""
+        if event.type not in PRECONDITIONS:
+            await self.handle(event)
+            return
+        mid = event.mission_id
+        if await self.state.stop_requested(mid):
+            return  # the durable cancellation event will settle it
+        task = asyncio.create_task(self.handle(event))
+        try:
+            while not task.done():
+                done, _ = await asyncio.wait({task}, timeout=0.25)
+                if done:
+                    break
+                if mid in self.cancel_flags or await self.state.stop_requested(mid):
+                    self.cancel_flags.add(mid)
+                    task.cancel()
+                    break
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def idle(self) -> None:
         await self.state.idle()
@@ -397,6 +432,7 @@ class Harness:
             mission = self.get(mission_id)
             if mission.phase not in TERMINAL and mission.phase not in {
                 "clarifying",
+                "paused",
                 "awaiting_approval",
             }:
                 raise Rejected("Pare a missão antes de excluir.")
@@ -406,6 +442,48 @@ class Harness:
         if not await self.state.forget(mission_id, remove):
             raise Rejected("Pare a missão antes de excluir.")
         self.refresh_index()
+
+    async def pause(self, mission: Mission, reason: str) -> None:
+        if mission.id in self.cancel_flags:
+            await self.finish(mission, "cancelled")
+            return
+        mission.paused_from = mission.phase
+        mission.pause_id = secrets.token_hex(6)
+        mission.error = reason
+        mission.pending = None
+        await self.move(mission, "paused")
+        self.log(mission, "paused", {"reason": reason, "attempt": mission.attempt})
+        self.refresh_index()
+
+    async def resume(self, mission_id: str, pause_id: str) -> None:
+        mission = self.require(mission_id, "paused")
+        if not pause_id or pause_id != mission.pause_id:
+            raise Rejected("A missão mudou de etapa enquanto isso. Recarregue a página.")
+        await self.state.put(
+            InboxEvent(
+                type="mission.resumed",
+                mission_id=mission_id,
+                dedupe_key=f"resume-{pause_id}",
+                payload={"pause_id": pause_id},
+            )
+        )
+
+    async def continue_mission(self, mission: Mission, payload: dict[str, object]) -> None:
+        if not mission.pause_id or mission.pause_id != payload.get("pause_id"):
+            return
+        previous = mission.paused_from
+        mission.paused_from = None
+        mission.pause_id = ""
+        mission.error = mission.stopped_by = None
+        self.log(mission, "resumed", {"attempt": mission.attempt})
+        if previous in {"validating", "executing"} and mission.plan:
+            # execute rechecks the digest. A resume can never authorize a new plan.
+            await self.execute(mission)
+        elif previous == "planning":
+            await self.plan(mission)
+        else:
+            await self.move(mission, "scoping")
+            await self.scope(mission)
 
     async def cancel(self, mission_id: str) -> None:
         mission = self.get(mission_id)
@@ -467,7 +545,15 @@ class Harness:
         """Queue what a person needs to see. Quiet by default: a decision, or a final result."""
         link = f"?mission={mission.id}"
         topic = mission.text[:100]
-        if phase == "awaiting_approval" and mission.pending and mission.plan:
+        if phase == "paused":
+            await self.state.emit(
+                mission.id,
+                "mission_paused",
+                "Missão pausada",
+                f"{topic}\n{mission.error} {link}",
+                f"pause-{mission.pause_id}",
+            )
+        elif phase == "awaiting_approval" and mission.pending and mission.plan:
             est, key = mission.plan.estimates, mission.pending.id
             summary = f"{est.task_count} tarefas, ~{est.seconds // 60} min, ~{est.tokens:,} tokens"
             body = f"{topic}\n{summary}. {link}"
@@ -546,6 +632,8 @@ class Harness:
                 await self.remind(mission, event.payload)
             elif allowed is None or mission.phase not in allowed:
                 self.log(mission, "ignored", {"event": event.type, "phase": mission.phase})
+            elif event.type == "mission.resumed":
+                await self.continue_mission(mission, event.payload)
             elif event.type == "mission.created":
                 await self.scope(mission)
             elif event.type == "answers.submitted":
@@ -560,6 +648,10 @@ class Harness:
                 await self.plan(mission)
             else:
                 await self.start_execution(mission, event.payload)
+        except asyncio.CancelledError:
+            if mission.id not in self.cancel_flags:
+                raise  # shutdown or lost lease, never a user stop
+            await self.finish(mission, "cancelled")
         except Cancelled:
             await self.finish(mission, "cancelled")
         except SchemaError as error:
@@ -569,14 +661,14 @@ class Harness:
                 error.schema,
                 error.detail,
             )
-            await self.finish(mission, "failed", friendly(error))
+            await self.pause(mission, friendly(error))
         except BackendError as error:
             log.warning("mission %s: model server error: %s", mission.id, error)
-            await self.finish(mission, "failed", friendly(error))
+            await self.pause(mission, friendly(error))
         except Exception:
             log.exception("mission %s failed", mission.id)
-            await self.finish(
-                mission, "failed", "Algo deu errado no harness. O detalhe está no log do servidor."
+            await self.pause(
+                mission, "Algo deu errado no harness. O detalhe está no log do servidor."
             )
         finally:
             self.settle(mission)
@@ -585,6 +677,7 @@ class Harness:
             self.live.pop(mission.id, None)
 
     async def finish(self, mission: Mission, phase: Phase, error: str | None = None) -> None:
+        mission.repair = None
         mission.error = error
         mission.pending = None
         await self.move(mission, phase)
@@ -691,6 +784,8 @@ class Harness:
                 self.retrying(mission, "plano"),
             )
         self.observe(usages)
+        mission.completed_tasks = 0
+        mission.repair = None
         mission.plan, mission.plan_hash = plan, plan.digest()
         est = plan.estimates
         self.log(
@@ -733,7 +828,9 @@ class Harness:
             return None
         self.doing(mission, "Preparando o resumo final")
         prompt = (
-            f"Mission: {mission.text}\nFiles: {workspace.listing()[:40]}\n"
+            f"Mission: {mission.text}\n"
+            f"Approved entry: {mission.plan.entry_point if mission.plan else ''}\n"
+            f"Files: {workspace.listing()[:40]}\n"
             f"Task notes: {notes[-8:]}\nFinal response: {report[:4000]}"
         )
         try:
@@ -755,6 +852,7 @@ class Harness:
         plan = mission.plan
         if plan is None or mission.approved_hash != plan.digest():
             raise RuntimeError("Refusing to run a plan that was not approved.")
+        mission.repair = None
         await self.move(mission, "executing")
         settings = self.settings
         workspace = Workspace(
@@ -770,7 +868,9 @@ class Harness:
             memory=self.memory,
             on_memory_change=self.refresh_index,
         )
-        cancelled = lambda: mission.id in self.cancel_flags  # noqa: E731
+
+        def cancelled() -> bool:
+            return mission.id in self.cancel_flags
 
         total = len(plan.tasks)
 
@@ -794,7 +894,10 @@ class Harness:
             system = system_prompt(mission, plan, self.memory.context())
             notes: list[str] = []
             stopped: str | None = None
-            for task in plan.tasks:
+            outcome = TaskOutcome("")
+            mismatch: dict[str, object] = {}
+
+            for task in plan.tasks[mission.completed_tasks :]:
                 emit("task_start", {"task": task.id, "title": task.title})
                 prompt = task_prompt(plan, task, workspace.listing(), notes)
                 outcome = await run_task(
@@ -815,13 +918,20 @@ class Harness:
                 if outcome.stopped:
                     stopped = outcome.stopped
                     break
+                mission.completed_tasks += 1
                 notes.append(f"{task.title}: {outcome.summary}")
-            mission.stopped_by = stopped
-            await self.move(mission, "validating")
-            for attempt in range(1, settings.validation_retries + 2):
-                if mission.id in self.cancel_flags:
+            while True:
+                if cancelled():
                     raise Cancelled
-                mission.attempt = attempt
+                conflict = reconcile_entry(plan, workspace)
+                if conflict and conflict != mismatch:
+                    emit("entry_contract", conflict)
+                if conflict or not mismatch.get("fixed"):
+                    mismatch = conflict
+                mission.stopped_by = stopped
+                mission.attempt += 1
+                attempt = mission.attempt
+                await self.move(mission, "validating")
                 self.doing(mission, f"Conferindo os critérios de conclusão (tentativa {attempt})")
                 verdict = await validate(
                     plan, workspace, toolbox.inspected, llm, mission.effort, attempt
@@ -830,7 +940,9 @@ class Harness:
                     raise Cancelled
                 self.doing(mission, "Finalizando a validação")
                 await asyncio.to_thread(static_checks, workspace, verdict)
-                await capture(workspace, self.store.memory_path(mission.id), verdict)
+                await capture(
+                    workspace, self.store.memory_path(mission.id), verdict, plan.entry_point
+                )
                 if mission.id in self.cancel_flags:
                     raise Cancelled
                 if verdict.passed and not stopped:
@@ -843,23 +955,37 @@ class Harness:
                 mission.usage = meter.snapshot()
                 self.store.save(mission)
                 emit("validation", verdict.model_dump(mode="json"))
-                if verdict.passed:
+                if verdict.passed and not stopped:
                     break
-                if (
-                    stopped
-                    or any(r.unverified for r in verdict.results)
-                    or attempt > settings.validation_retries
-                ):
-                    break
-                await self.move(mission, "executing")  # specific failures go back, once per retry
-                emit("repair_start", {"attempt": attempt, "failed": len(verdict.failures())})
+                reason = stopped or meter.exceeded()
+                if reason:
+                    mission.stopped_by = reason
+                    await self.pause(mission, f"Parou no limite de segurança: {reason}.")
+                    return
+                if all(r.unverified for r in verdict.failures()):
+                    await self.pause(mission, "Algumas verificações não puderam ser executadas.")
+                    return
+
+                repair = mission.repair = next_repair(mission.validations)
+                await self.move(mission, "executing")
+                emit("repair_start", {**repair.model_dump(), "failed": len(verdict.failures())})
                 self.doing(mission, "Corrigindo o que a validação apontou")
+                if repair.repeated:
+                    # Yield between no-op responses, including deterministic local models.
+                    await asyncio.sleep(min(2.0, 0.1 * repair.repeated))
                 outcome = await run_task(
                     llm,
                     toolbox,
                     plan,
                     system,
-                    repair_prompt(verdict, workspace.listing()),
+                    repair_prompt(
+                        verdict,
+                        workspace.listing(),
+                        repair=repair,
+                        plan=plan,
+                        mismatch=mismatch,
+                        last_change=outcome.summary if repair.repeated else "",
+                    ),
                     meter,
                     mission.effort,
                     emit,
@@ -876,25 +1002,12 @@ class Harness:
                 )
                 if outcome.stopped == "cancelled":
                     raise Cancelled
-                stopped = mission.stopped_by = outcome.stopped
-                await self.move(mission, "validating")
+                stopped = outcome.stopped
         mission.usage = meter.snapshot()
         self.observe_run(meter)
-        final = mission.validations[-1]
-        reason = (
-            None
-            if final.passed
-            else (
-                f"Parou no limite de segurança: {mission.stopped_by}."
-                if mission.stopped_by
-                else "Alguns critérios de conclusão continuaram sem cumprir depois das correções."
-            )
-        )
-        if any(r.unverified for r in final.results):
-            reason = "Algumas verificações não puderam ser executadas."
-        if final.screenshot == "":
-            reason = "Não foi possível executar a validação no navegador."
-        await self.finish(mission, "done" if final.passed else "failed", reason)
+        if cancelled() or await self.state.stop_requested(mission.id):
+            raise Cancelled
+        await self.finish(mission, "done")
 
     def observe_run(self, meter: Meter) -> None:
         pass  # speed is learned from planning calls; per-round timing is not split out yet
