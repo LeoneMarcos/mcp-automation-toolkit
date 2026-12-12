@@ -98,6 +98,7 @@ const PT = {
   "Check each criterion.": "Critério por critério.",
   "Message": "Mensagem",
   "Model": "Modelo",
+  "Model name": "Nome do modelo",
   "Model server": "Servidor do modelo",
   "Effort": "Esforço",
   "Higher effort allows more thinking time and more rounds per task.": "Mais esforço: mais tempo pensando e mais rodadas por tarefa.",

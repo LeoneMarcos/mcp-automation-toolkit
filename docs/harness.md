@@ -40,7 +40,9 @@ uv run --locked issue-brief-harness
    uv run --locked issue-brief-harness
    ```
    Também dá para trocar o servidor e o modelo na própria UI, no chip de modelo do campo de
-   mensagem (a lista de modelos vem do servidor local).
+   mensagem. A lista de modelos vem do servidor local e mostra **todos** os modelos instalados,
+   um por opção, com a contagem logo abaixo tirada da mesma resposta; o campo "Nome do modelo"
+   aceita um nome fora da lista. Vale para missão nova, pausada ou aguardando você.
 
 **Missão de exemplo** (usa as ferramentas MCP de issues e o workspace):
 
@@ -206,8 +208,9 @@ da pasta de trabalho, em `missions/<id>/memory/validation-<tentativa>.png` (e
 `validation-<tentativa>-after.png` para o "depois" do teste de fluxo).
 
 Para gerar as imagens do cartão em `docs/prints/` (só desenvolvimento, com o extra visual):
-`uv run --locked --extra visual python scripts/flow_prints.py`. O CI faz o mesmo no job
-`browser` e anexa as imagens como artefato.
+`uv run --locked --extra visual python scripts/flow_prints.py`. Para o seletor de modelo aberto
+com dois modelos instalados: `scripts/model_picker_prints.py`. O CI faz o mesmo no job `browser`
+e anexa as imagens como artefato.
 
 ## Contrato de entrega e correções
 

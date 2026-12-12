@@ -85,9 +85,12 @@ jobs:
         run: >-
           uv run --locked --extra visual pytest -q -rs
           tests/test_harness_artifacts.py tests/test_harness_interaction.py
-      - name: Screenshot the validation card (PT and EN)
+          tests/test_harness_model_picker.py
+      - name: Screenshot the validation card and the model picker (PT and EN)
         if: runner.os == 'Linux'
-        run: uv run --locked --extra visual python scripts/flow_prints.py prints
+        run: |
+          uv run --locked --extra visual python scripts/flow_prints.py prints
+          uv run --locked --extra visual python scripts/model_picker_prints.py prints
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
