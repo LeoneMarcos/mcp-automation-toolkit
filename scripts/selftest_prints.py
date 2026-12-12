@@ -130,13 +130,19 @@ def main() -> None:
                 page = browser.new_page(viewport={"width": 1100, "height": 1600})
                 page.add_init_script(f"localStorage.setItem('harness-language', '{lang}')")
                 page.goto(f"{base}/?mission={mid}")
-                card = page.locator(".chat-card").filter(has_text=title).first
-                card.wait_for(timeout=30000)
+                # The report section of the validation card: tested, observed, conclusion and
+                # the captures of the executor's session.
+                report = (
+                    page.locator("section")
+                    .filter(has=page.get_by_role("heading", name=title, exact=True))
+                    .first
+                )
+                report.wait_for(timeout=30000)
                 page.wait_for_function(
                     "() => [...document.images].every((i) => i.complete && i.naturalWidth > 0)"
                 )
-                card.scroll_into_view_if_needed()
-                card.screenshot(path=str(out / f"{name}-{suffix}.png"))
+                report.evaluate("(e) => e.scrollIntoView({ block: 'center' })")
+                report.screenshot(path=str(out / f"{name}-{suffix}.png"))
                 page.close()
         browser.close()
     server.should_exit = True

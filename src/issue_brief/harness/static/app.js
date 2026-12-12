@@ -643,8 +643,8 @@ function verificationReport(v) {
   if (shots.length) {
     const src = (n) => "/harness/missions/" + S.mid + "/screenshot?attempt=" + v.attempt + "&view=shot-" + n;
     box.append(h("div", { class: "grid grid-cols-2 gap-3" }, shots.slice(0, 6).map((s) => {
-      const before = steps.filter((x) => x.n < s.n && !x.shot && x.tool !== "browser_open").map((x) => x.tool).pop();
-      const caption = T("Capture ") + s.shot + (before ? " · " + T("after ") + T(before) : "");
+      const used = steps.some((x) => x.n < s.n && /^(browser_(click|keys|type)|gamepad_input)$/.test(x.tool));
+      const caption = T("Capture ") + s.shot + " · " + (used ? T("after the controls") : T("as it opened"));
       return h("figure", { class: "min-w-0" },
         h("figcaption", { class: "mb-2 truncate text-[13px] text-muted-foreground", text: caption }),
         h("a", { href: src(s.shot), target: "_blank", rel: "noopener" },
