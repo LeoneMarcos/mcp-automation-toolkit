@@ -62,9 +62,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    # TEMPORARY: write access only to commit the prints below; removed in the next commit.
-    permissions:
-      contents: write
     env:
       HARNESS_REQUIRE_BROWSER: '1'
     steps:
@@ -100,24 +97,6 @@ jobs:
           name: flow-test-prints
           path: prints/
           if-no-files-found: error
-      - name: TEMPORARY - commit the model picker prints to this PR's branch
-        if: >-
-          runner.os == 'Linux' && github.event_name == 'pull_request'
-          && github.head_ref == 'claude/seletor-lista-todos-os-modelos'
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH: ${{ github.head_ref }}
-          REPO: ${{ github.repository }}
-        run: |
-          git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${TOKEN}@github.com/${REPO}.git" ../head
-          cp prints/7-seletor-lista-todos-os-modelos-*.png ../head/docs/prints/
-          cd ../head
-          git config user.name "github-actions[bot]"
-          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add docs/prints
-          git commit -m "Prints do seletor de modelo (gerados no CI)" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
-          git push origin "HEAD:$BRANCH"
 
   compose:
     runs-on: ubuntu-latest
