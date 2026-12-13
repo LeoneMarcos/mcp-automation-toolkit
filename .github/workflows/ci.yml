@@ -55,7 +55,7 @@ jobs:
         run: uv run --locked issue-brief-eval --output evals-report.json | tee -a "$GITHUB_STEP_SUMMARY"
 
   browser:
-    # The optional visual stack: startup capture and the interaction (flow) test in Chromium.
+    # The optional visual stack: startup capture and the executor's self-test tools in Chromium.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -86,10 +86,10 @@ jobs:
           uv run --locked --extra visual pytest -q -rs
           tests/test_harness_artifacts.py tests/test_harness_interaction.py
           tests/test_harness_model_picker.py
-      - name: Screenshot the validation card and the model picker (PT and EN)
+      - name: Screenshot the verification report and the model picker (PT and EN)
         if: runner.os == 'Linux'
         run: |
-          uv run --locked --extra visual python scripts/flow_prints.py prints
+          uv run --locked --extra visual python scripts/selftest_prints.py prints
           uv run --locked --extra visual python scripts/model_picker_prints.py prints
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'

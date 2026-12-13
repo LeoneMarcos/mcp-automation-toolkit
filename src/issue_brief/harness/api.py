@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import logging
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -377,16 +378,31 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
     async def screenshot(mid: str, attempt: int | None = None, view: str = "") -> Response:
         try:
             mission = harness.get(mission_id(mid))
-            if not mission.validations or view not in ("", "after"):
+            if not mission.validations:
                 raise HTTPException(404)
             target = mission.validations[-1].attempt if attempt is None else attempt
-            if not any(
-                v.attempt == target and v.screenshot and (not view or v.after_screenshot)
-                for v in mission.validations
-            ):
+            shot = re.fullmatch(r"shot-([1-9][0-9]{0,3})", view)
+            if shot:
+                # A capture of the executor's own self-test, recorded as evidence of the session.
+                number = int(shot.group(1))
+                if not any(
+                    v.attempt == target
+                    and v.selftest
+                    and any(step.shot == number for step in v.selftest.steps)
+                    for v in mission.validations
+                ):
+                    raise HTTPException(404)
+                name = f"selftest-{target}-{number}.png"
+            elif view in ("", "after"):
+                if not any(
+                    v.attempt == target and v.screenshot and (not view or v.after_screenshot)
+                    for v in mission.validations
+                ):
+                    raise HTTPException(404)
+                name = f"validation-{target}{'-after' if view else ''}.png"
+            else:
                 raise HTTPException(404)
-            suffix = "-after" if view else ""
-            path = harness.store.memory_path(mid) / f"validation-{target}{suffix}.png"
+            path = harness.store.memory_path(mid) / name
             if path.is_symlink():
                 raise HTTPException(404)
             return Response(path.read_bytes(), media_type="image/png", headers=HEADERS)

@@ -6,10 +6,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from selftest_fakes import FakeBrowser
 from test_harness_api import HEADERS, with_server
 from test_harness_flow import LONG
 
-from issue_brief.harness import api, artifacts
+from issue_brief.harness import api, artifacts, selftest
 from issue_brief.harness.mission import Harness
 from issue_brief.harness.models import ValidationResult
 from issue_brief.harness.workspace import Workspace
@@ -20,7 +21,8 @@ PNG = b"\x89PNG\r\n\x1a\n"
 def test_previews_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[Path] = []
     monkeypatch.setattr(api, "open_folder", opened.append)
-    monkeypatch.setattr(artifacts, "render", lambda data: (PNG, [], {"applicable": False}))
+    monkeypatch.setattr(artifacts, "render", lambda data: (PNG, []))
+    monkeypatch.setattr(selftest, "start_browser", FakeBrowser)
 
     async def scenario(c: httpx.AsyncClient, h: Harness) -> None:
         m = await h.create(LONG, "offline", None, None)
@@ -56,6 +58,11 @@ def test_previews_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         assert final.delivery and "brief.md" in final.delivery.usage
         assert final.validations[0].screenshot == "index.html"
         assert (await c.get(url + "/screenshot")).content == PNG
+        record = final.validations[0].selftest
+        assert record and record.report and [s.shot for s in record.steps if s.shot] == [1]
+        assert (await c.get(url + "/screenshot?attempt=1&view=shot-1")).content.startswith(PNG)
+        for view in ("shot-2", "shot-0", "shot-1/../x", "shot-01", "before"):
+            assert (await c.get(url + "/screenshot?attempt=1&view=" + view)).status_code == 404
         assert (await c.delete(url)).status_code == 403
         assert (await c.delete(url, headers=HEADERS)).status_code == 200
         assert (await c.delete(url, headers=HEADERS)).status_code == 404
@@ -96,15 +103,16 @@ def test_unavailable_browser_cannot_pass_html(
     assert verdict.passed and not verdict.results
     workspace.write("site/index.htm", "<h1>Example</h1>")
 
-    def unavailable(data: bytes) -> bytes:
+    def unavailable(data: bytes) -> tuple[bytes, list[str]]:
         raise OSError
 
     monkeypatch.setattr(artifacts, "render", unavailable)
     asyncio.run(artifacts.capture(workspace, memory, verdict))
     assert not verdict.passed and verdict.screenshot == ""
     assert not memory.exists()
-    flow = verdict.results[-1]
-    assert flow.kind == "browser_flow" and flow.unverified and not flow.passed
+    startup = verdict.results[-1]
+    assert startup.kind == "browser_runtime" and startup.unverified and not startup.passed
+    assert startup.detail == "Browser check unavailable"
 
 
 def test_language_catalog_covers_controls() -> None:

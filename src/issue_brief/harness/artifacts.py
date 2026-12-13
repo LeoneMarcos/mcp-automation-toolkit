@@ -1,4 +1,4 @@
-"""Read-only artifact previews and optional visual evidence for the final validation."""
+"""Read-only artifact previews and the browser startup gate of the final validation."""
 
 import asyncio
 import base64
@@ -9,7 +9,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 from .models import CriterionResult, Plan, ValidationResult
 from .workspace import MAX_FILE_BYTES, MAX_WORKSPACE_BYTES, Workspace, WorkspaceError
@@ -84,129 +83,59 @@ INTERACTIVE = re.compile(
     r"arrow keys|setas|score|placar|pontua\w*|controls|controles|play)\b",
     re.I,
 )
-SEEN = {
-    "canvas": "canvas",
-    "pixels": "screen",
-    "dom": "page text",
-    "input": "field content",
-    "navigation": "navigation",
-}
-HINT_STILL = (
-    "The page renders but does not react. Check that the start handler runs and that the "
-    "loop (requestAnimationFrame or setInterval) updates and redraws the state."
-)
-HINT_GAME = (
-    "The canvas did not redraw after the start and the keys. Check that the game loop keeps "
-    "running and that the keys change the game state."
-)
 
 
 def claims(texts: list[str]) -> str:
-    """What the mission promises: "game", "interactive" or nothing. Silence never passes."""
+    """What the mission promises: "game", "interactive" or nothing. It decides which inputs the
+    executor's self-test must cover; the page itself may add more (its controls, keys, gamepad)."""
     text = "\n".join(texts)
     if GAME.search(text):
         return "game"
     return "interactive" if INTERACTIVE.search(text) else ""
 
 
-def mission_claims(mission_text: str, plan: Plan) -> str:
+def mission_texts(mission_text: str, plan: Plan) -> list[str]:
     texts = [mission_text, plan.goal, *(c.description for c in plan.criteria)]
     for task in plan.tasks:
         texts += [task.title, task.objective, *task.done_when]
-    return claims(texts)
+    return texts
 
 
-def did(actions: list[str]) -> str:
-    parts = []
-    for action in actions:
-        kind, _, value = action.partition(":")
-        if kind == "type":
-            parts.append("typed in a field")
-        elif kind == "click":
-            parts.append(
-                {"canvas": "clicked the canvas", "page": "clicked the page"}.get(
-                    value, f"clicked “{value}”"
-                )
-            )
-        elif kind == "keys":
-            parts.append("pressed arrows, Space, WASD and Enter")
-        elif kind == "wait":
-            parts.append(f"waited {int(value) / 1000:g} s")
-    return "Did: " + " · ".join(parts)
+def mission_claims(mission_text: str, plan: Plan) -> str:
+    return claims(mission_texts(mission_text, plan))
 
 
-def flow_result(flow: dict[str, Any] | None, claim: str) -> CriterionResult:
-    """The verdict of the interaction test, from the facts the renderer observed."""
-
-    def row(passed: bool, lines: list[str], unverified: bool = False) -> CriterionResult:
-        return CriterionResult(
-            id="browser_flow",
-            kind="browser_flow",
-            description="Interaction test",
-            passed=passed,
-            unverified=unverified,
-            detail="\n".join(lines)[:1200],
-        )
-
-    if flow is None:
-        return row(False, ["Browser check unavailable"], unverified=True)
-    if not flow.get("applicable"):
-        return row(True, ["Not applicable: static page with no controls to test"])
-    if flow.get("incomplete"):
-        return row(False, ["Interaction test could not finish"], unverified=True)
-    changed = [SEEN[c] for c in flow.get("changed", []) if c in SEEN]
-    seen = "Seen: " + (", ".join(changed) if changed else "nothing changed")
-    errors = [str(e) for e in flow.get("errors", [])][:8]
-    lines = [did(flow.get("actions", [])), seen]
-    if errors:
-        return row(False, ["Errors during the interaction", *lines, *errors])
-    if not changed:
-        return row(False, ["No observable change after the interaction", *lines, HINT_STILL])
-    if claim == "game" and flow.get("canvas_live") is False:
-        return row(False, ["The game screen stopped changing after the start", *lines, HINT_GAME])
-    return row(True, ["Responded to the interaction", *lines])
+def web_page(workspace: Workspace, entry: str = "") -> str:
+    """The page to check: the approved entry when it is HTML, else the index nearest the root."""
+    pages = [
+        p.relative_to(workspace.root).as_posix()
+        for p in workspace.files_under(workspace.root)
+        if p.suffix.lower() in HTML
+    ]
+    if not pages:
+        return ""
+    if entry in pages:
+        return entry
+    return min(pages, key=lambda p: (Path(p).name.lower() != "index.html", p.count("/"), p))
 
 
 async def capture(
-    workspace: Workspace,
-    memory: Path,
-    verdict: ValidationResult,
-    entry: str = "",
-    claim: str = "",
+    workspace: Workspace, memory: Path, verdict: ValidationResult, entry: str = ""
 ) -> None:
-    """Run the web entry point inside the existing gate. Missing evidence cannot pass.
+    """Mechanical gate: the web entry point loads and prints no errors while loading.
 
-    An interactive page is also played with: its start control is clicked, keys are pressed and
-    the result is compared with the startup capture. A page that cannot prove it reacts fails.
+    The feedback is literal (the console or script error, a missing file). Whether the page works
+    when used is not judged here: the executor tests that itself, with the browser tools.
     """
-    flow: dict[str, Any] | None = None
     try:
-        pages = [
-            p.relative_to(workspace.root).as_posix()
-            for p in workspace.files_under(workspace.root)
-            if p.suffix.lower() in HTML
-        ]
-        if not pages:
+        name = web_page(workspace, entry)
+        if not name:
             return
-        name = (
-            entry
-            if entry in pages
-            else min(pages, key=lambda p: (Path(p).name.lower() != "index.html", p.count("/"), p))
-        )
-        bundle = {
-            "entry": name,
-            "files": snapshot(workspace, name),
-            "flow": True,
-            "claimed": bool(claim),
-        }
-        png, errors, flow = await asyncio.to_thread(render, json.dumps(bundle).encode())
+        bundle = {"entry": name, "files": snapshot(workspace, name)}
+        png, errors = await asyncio.to_thread(render, json.dumps(bundle).encode())
         memory.mkdir(parents=True, exist_ok=True)
         (memory / f"validation-{verdict.attempt}.png").write_bytes(png)
         verdict.screenshot = name
-        after = base64.b64decode((flow or {}).get("after") or "", validate=True)
-        if after.startswith(PNG):
-            (memory / f"validation-{verdict.attempt}-after.png").write_bytes(after)
-            verdict.after_screenshot = True
     except (OSError, WorkspaceError, subprocess.SubprocessError, ValueError, KeyError) as error:
         stderr = getattr(error, "stderr", b"") or b""
         log.warning(
@@ -214,9 +143,7 @@ async def capture(
             stderr.decode(errors="replace")[-600:].strip() if isinstance(stderr, bytes) else "",
         )
         verdict.screenshot = ""
-        verdict.after_screenshot = False
         errors = ["Browser check unavailable"]
-        flow = None
     verdict.results.append(
         CriterionResult(
             id="browser_runtime",
@@ -227,9 +154,7 @@ async def capture(
             detail="\n".join(errors) or "No startup errors detected",
         )
     )
-    interaction = flow_result(flow, claim)
-    verdict.results.append(interaction)
-    verdict.passed = verdict.passed and not errors and interaction.passed
+    verdict.passed = verdict.passed and not errors
 
 
 def snapshot(workspace: Workspace, name: str) -> dict[str, tuple[str, str]]:
@@ -249,18 +174,17 @@ def snapshot(workspace: Workspace, name: str) -> dict[str, tuple[str, str]]:
     return files
 
 
-def render(data: bytes) -> tuple[bytes, list[str], dict[str, Any] | None]:
+def render(data: bytes) -> tuple[bytes, list[str]]:
     # Run separately for Windows event-loop compatibility and a hard wall-clock limit.
     result = subprocess.run(
         [sys.executable, "-I", str(Path(__file__).with_name("render.py")), POLICY],
         input=data,
         capture_output=True,
-        timeout=40,  # startup, interaction (about 4 s) and the pixel comparison
+        timeout=40,
         check=True,
     )
     output = json.loads(result.stdout)
     png = base64.b64decode(output["image"], validate=True)
     if not png.startswith(PNG):
         raise ValueError("Invalid screenshot.")
-    flow = output.get("flow")
-    return png, output["errors"], flow if isinstance(flow, dict) else None
+    return png, [str(e) for e in output["errors"]]

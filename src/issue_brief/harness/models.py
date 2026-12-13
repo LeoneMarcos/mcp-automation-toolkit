@@ -277,6 +277,10 @@ class CommandSucceeds(StrictModel):
 
 
 class Judged(StrictModel):
+    """A criterion no mechanical check can express. Nobody grades it from outside: it is part of
+    the checklist that guides the executor's own self-test. (The kind keeps its old name so
+    plans approved before this change keep their approval hash.)"""
+
     kind: Literal["judged"] = "judged"
     id: Slug
     description: str
@@ -352,25 +356,83 @@ class CriterionResult(StrictModel):
     detail: str
 
 
+class SessionStep(StrictModel):
+    """One thing the executor did with the self-test tools, as the harness recorded it."""
+
+    n: int
+    tool: str
+    args: str = ""
+    result: str = ""
+    shot: int = 0  # screenshot number saved for this step, 0 when none
+    ok: bool = True
+
+
+class VerificationReport(StrictModel):
+    """The executor's own account of its self-test, in its words. The harness keeps it as written:
+    it never replaces the conclusion with a verdict of its own."""
+
+    tested: list[Annotated[str, Field(max_length=400)]] = Field(default_factory=list, max_length=12)
+    observed: list[Annotated[str, Field(max_length=400)]] = Field(
+        default_factory=list, max_length=12
+    )
+    works: bool
+    diagnosis: str = Field(default="", max_length=1500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def lenient(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        data = _known(
+            cls,
+            data,
+            {
+                "what_i_tested": "tested",
+                "tests": "tested",
+                "testei": "tested",
+                "observations": "observed",
+                "what_i_observed": "observed",
+                "observei": "observed",
+                "conclusion": "works",
+                "funciona": "works",
+                "passed": "works",
+                "problem": "diagnosis",
+                "diagnostico": "diagnosis",
+                "diagnóstico": "diagnosis",
+            },
+        )
+        data["tested"] = _lines(data.get("tested"), 12, 400)
+        data["observed"] = _lines(data.get("observed"), 12, 400)
+        works = data.get("works")
+        if isinstance(works, str):
+            word = works.strip().lower()
+            data["works"] = word in {"true", "yes", "sim", "works", "funciona", "ok", "pass"}
+        data["diagnosis"] = _text(data.get("diagnosis"))[:1500]
+        return data
+
+
+class SelfTestRecord(StrictModel):
+    """Evidence that the executor tested the work itself: the session the harness recorded, what
+    it had to cover, and the report the executor wrote at the end."""
+
+    entry: str = ""  # the page it had to open, empty for deliveries without HTML
+    browser: Literal["used", "unavailable", "not_needed"] = "not_needed"
+    needs: list[str] = Field(default_factory=list)  # page, interaction, gamepad
+    steps: list[SessionStep] = Field(default_factory=list)
+    blocked: list[str] = Field(default_factory=list)  # evidence gaps sent back before concluding
+    report: VerificationReport | None = None
+
+
 class ValidationResult(StrictModel):
     screenshot: str | None = None  # HTML path, empty on failure, None if inapplicable
-    after_screenshot: bool = False  # a capture after the interaction test exists
+    after_screenshot: bool = False  # legacy: the old harness-driven interaction capture
     attempt: int
     passed: bool
     results: list[CriterionResult]
+    selftest: SelfTestRecord | None = None  # absent when a mechanical gate already failed
 
     def failures(self) -> list[CriterionResult]:
         return [r for r in self.results if not r.passed]
-
-
-class Judgement(StrictModel):
-    id: str
-    passed: bool
-    reason: Annotated[str, Field(max_length=300)]
-
-
-class JudgeVerdicts(StrictModel):
-    verdicts: list[Judgement]
 
 
 # --- Mission state ----------------------------------------------------------------------------

@@ -10,6 +10,7 @@ from mcp import Client
 from ..domain import Issue
 from .llm import ToolCall
 from .memory import Memory, NoteError
+from .selftest import SelfTest
 from .skills import load_skills
 from .workspace import Workspace, WorkspaceError
 
@@ -83,6 +84,7 @@ class Toolbox:
     commands_enabled: bool = True
     memory: Memory | None = None
     on_memory_change: Callable[[], None] | None = None
+    tester: SelfTest | None = None  # set during the executor's self-test: browser tools, no writes
 
     async def attach(self, session: Client) -> None:
         self.session = session
@@ -103,6 +105,9 @@ class Toolbox:
 
     def schemas(self) -> list[dict[str, object]]:
         general = [s for s in GENERAL if self.commands_enabled or "run_command" not in str(s)]
+        if self.tester is not None:
+            general = [s for s in general if "write_file" not in str(s)]
+            return [*general, *self.tester.schemas(), *self.mcp_schemas]
         return [*general, *(MEMORY if self.memory else []), *self.mcp_schemas]
 
     async def call(self, call: ToolCall) -> ToolResult:
@@ -127,6 +132,15 @@ class Toolbox:
                 raise WorkspaceError(f"Argument '{key}' must be a string.")
             return value
 
+        if self.tester is not None:
+            if self.tester.handles(name):
+                return await self.tester.call(name, args)
+            if name in {"write_file", "save_note"}:
+                raise WorkspaceError(
+                    "Files cannot change during the self-test. Put what must change in your "
+                    "diagnosis: you fix it right after."
+                )
+            self.tester.counted()
         if name == "read_file":
             return self.workspace.read(text("path"))
         if name == "write_file":

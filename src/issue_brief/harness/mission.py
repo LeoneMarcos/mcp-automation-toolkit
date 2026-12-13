@@ -19,7 +19,7 @@ from mcp import Client
 from pydantic import BaseModel
 
 from ..agent import server_parameters
-from .artifacts import capture, mission_claims
+from .artifacts import capture, claims, mission_texts, web_page
 from .checks import static_checks
 from .config import BACKENDS, EFFORTS, Backend, Effort, Settings
 from .contract import reconcile_entry
@@ -30,6 +30,7 @@ from .executor import (
     correction_steps,
     parse_delivery,
     repair_prompt,
+    run_self_test,
     run_task,
     system_prompt,
     task_prompt,
@@ -56,10 +57,13 @@ from .models import (
     Delivery,
     Mission,
     Phase,
+    Plan,
+    SelfTestRecord,
 )
 from .outbox import FINAL, Dispatcher, Policy
 from .planner import assess_scope, exchanges_from, make_plan
 from .prefs import Preferences
+from .selftest import SelfTest, result_row, self_test_prompt, wants_gamepad
 from .store import (
     FileMissionStore,
     LogEvent,
@@ -69,7 +73,7 @@ from .store import (
     remove_tree,
 )
 from .tools import Toolbox
-from .validator import validate
+from .validator import checklist, validate
 from .workspace import Workspace
 
 log = logging.getLogger("issue_brief.harness")
@@ -155,7 +159,6 @@ class Observed:
 SCHEMA_FAILURES = {
     "ScopeAssessment": "avaliar o escopo da missão",
     "PlanDraft": "montar um plano completo",
-    "JudgeVerdicts": "julgar os critérios de conclusão",
 }
 
 
@@ -1011,22 +1014,26 @@ class Harness:
                     self.doing(
                         mission, f"Conferindo os critérios de conclusão (tentativa {attempt})"
                     )
-                    verdict = await validate(
-                        plan, workspace, toolbox.inspected, llm, mission.effort, attempt
-                    )
+                    verdict = await validate(plan, workspace, toolbox.inspected, attempt)
                     if mission.id in self.cancel_flags:
                         raise Cancelled
                     self.doing(mission, "Finalizando a validação")
                     await asyncio.to_thread(static_checks, workspace, verdict)
-                    await capture(
-                        workspace,
-                        self.store.memory_path(mission.id),
-                        verdict,
-                        plan.entry_point,
-                        mission_claims(mission.text, plan),
-                    )
+                    memory = self.store.memory_path(mission.id)
+                    await capture(workspace, memory, verdict, plan.entry_point)
                     if mission.id in self.cancel_flags:
                         raise Cancelled
+                    if verdict.passed:
+                        # The gates passed: the executor now tests its own work and decides.
+                        record = await self.self_test(
+                            mission, plan, llm, toolbox, workspace, system, meter, emit, cancelled
+                        )
+                        if record is None:
+                            raise Cancelled
+                        verdict.selftest = record
+                        row = result_row(record)
+                        verdict.results.append(row)
+                        verdict.passed = row.passed
                     if verdict.passed:
                         mission.delivery = await self.close_report(
                             mission, llm, meter, workspace, notes, outcome.report
@@ -1117,6 +1124,54 @@ class Harness:
         if cancelled() or await self.state.stop_requested(mission.id):
             raise Cancelled
         await self.finish(mission, "done")
+
+    async def self_test(
+        self,
+        mission: Mission,
+        plan: Plan,
+        llm: LLM,
+        toolbox: Toolbox,
+        workspace: Workspace,
+        system: str,
+        meter: Meter,
+        emit: Callable[[str, dict[str, object]], None],
+        cancelled: Callable[[], bool],
+    ) -> SelfTestRecord | None:
+        """The executor's verification session, with the harness's browser and workspace tools.
+        What it must cover comes from the mission (a game or interactive page, a gamepad) and
+        from what the page shows when opened; how to test and what to conclude are the model's."""
+        attempt = mission.attempt
+        texts = mission_texts(mission.text, plan)
+        entry = web_page(workspace, plan.entry_point)
+        needs = []
+        if entry and claims(texts):
+            needs.append("interaction")
+        if entry and wants_gamepad(texts):
+            needs.append("gamepad")
+        tester = SelfTest(workspace, self.store.memory_path(mission.id), attempt, entry, needs)
+        emit("selftest_start", {"attempt": attempt, "entry": entry, "needs": needs})
+        self.doing(mission, f"Autoteste do executor (tentativa {attempt})")
+        prompt = self_test_prompt(tester, checklist(plan), workspace.listing(), attempt)
+        record = await run_self_test(
+            llm, toolbox, tester, plan, system, prompt, meter, mission.effort, emit, cancelled
+        )
+        report = record.report if record else None
+        emit(
+            "task_end",
+            {
+                "task": 0,
+                "summary": (
+                    "cancelled"
+                    if record is None
+                    else (report.diagnosis or ("works" if report.works else "does not work"))
+                    if report
+                    else "no report"
+                )[:500],
+                "stopped": "cancelled" if record is None else None,
+                "meter": meter.snapshot(),
+            },
+        )
+        return record
 
     def observe_run(self, meter: Meter) -> None:
         pass  # speed is learned from planning calls; per-round timing is not split out yet

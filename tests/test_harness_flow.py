@@ -10,7 +10,7 @@ from issue_brief.harness.config import Effort, Settings
 from issue_brief.harness.llm import LLM, ChatMessage, Reply, ToolCall, Usage
 from issue_brief.harness.mission import Harness, LLMFactory, Rejected
 from issue_brief.harness.models import Mission
-from issue_brief.harness.offline import OfflineLLM
+from issue_brief.harness.offline import OfflineLLM, in_self_test
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "issues.json"
 LONG = "Triage the open issues in the backlog and brief me on the most urgent ones"
@@ -165,8 +165,14 @@ class Scripted:
 
     backend, model = "offline", "scripted"
 
-    def __init__(self, act: Callable[[Sequence[ChatMessage]], ChatMessage]) -> None:
+    def __init__(
+        self,
+        act: Callable[[Sequence[ChatMessage]], ChatMessage],
+        verify: Callable[[Sequence[ChatMessage]], ChatMessage] | None = None,
+    ) -> None:
+        # The self-test is the offline model's own unless a test scripts it too.
         self.act, self.offline = act, OfflineLLM()
+        self.verify = verify or OfflineLLM.verify
 
     async def chat(
         self,
@@ -178,9 +184,8 @@ class Scripted:
     ) -> Reply:
         if schema is not None:
             return await self.offline.chat(messages, schema=schema, effort=effort)
-        return Reply(
-            message=self.act(messages), usage=Usage(prompt_tokens=50, completion_tokens=10)
-        )
+        act = self.verify if in_self_test(messages) else self.act
+        return Reply(message=act(messages), usage=Usage(prompt_tokens=50, completion_tokens=10))
 
 
 def call(name: str, /, **arguments: object) -> ChatMessage:

@@ -20,7 +20,9 @@ can check from the workspace files:
   "evidence", "next_step"}]} whose evidence is quoted verbatim from issues the agent read through
   the issue tools (path). Use it for issue triage.
 - command_succeeds: a command that exits 0, run inside the workspace (command).
-- judged: use only when no mechanical check can express the criterion; a model reads the files.
+- judged: use only when no mechanical check can express the criterion. Nobody grades it from
+  outside: it becomes the executor's checklist for its own self-test, so write what to try and
+  what should be seen (for example "the arrows move the player").
 
 expected_tool_calls is your guess of how many tool calls a task takes. The system turns it into time
 and tokens using the speed it measured on this machine, so honest guesses help the person decide.
