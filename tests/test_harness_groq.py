@@ -12,15 +12,33 @@ from issue_brief.harness import vault
 from issue_brief.harness.config import Settings
 from issue_brief.harness.groq import DEFAULT_MODEL, GROQ_BASE, GroqLLM, list_groq_models
 from issue_brief.harness.llm import BackendError, ChatMessage, open_llm
-from issue_brief.harness.mission import Harness
+from issue_brief.harness.mission import Harness, friendly
 from issue_brief.harness.models import ScopeAssessment
 
 KEY = "gsk_test_key_123"
+SLOW_DOWN = {
+    "error": {
+        "message": "Rate limit reached for model on tokens per minute. Please try again in 2s"
+    }
+}
+TOO_BIG = {"error": {"message": "Limit 6000, Used 0, Requested 9000. Please try again in 1s"}}
 MODELS = ["whisper-large-v3", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-guard-4"]
 
 
 def run(coro):  # type: ignore[no-untyped-def]
     return asyncio.run(coro)
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record the waits Groq asks for instead of sleeping through them."""
+    slept: list[float] = []
+
+    async def fake(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr("issue_brief.harness.groq.pause", fake)
+    return slept
 
 
 def groq(handler, model: str = "") -> GroqLLM:  # type: ignore[no-untyped-def]
@@ -90,6 +108,54 @@ def test_errors_are_readable_and_never_carry_the_key() -> None:
     with pytest.raises(BackendError) as other:
         ask(groq(status(500, f"upstream echoed {KEY}")))
     assert KEY not in str(other.value) and "***" in str(other.value)
+
+
+def limited(replies: list[httpx.Response], calls: list[int]):  # type: ignore[no-untyped-def]
+    queue = iter(replies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        calls.append(1)
+        return next(queue)
+
+    return handler
+
+
+def ok() -> httpx.Response:
+    content = json.dumps({"closed": True, "summary": "ok"})
+    return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+
+def test_a_passing_rate_limit_waits_as_asked_and_tries_again(waits: list[float]) -> None:
+    vault.set_key(KEY)
+    calls: list[int] = []
+    reply = ask(groq(limited([httpx.Response(429, json=SLOW_DOWN), ok()], calls)))
+    assert reply.message.content and len(calls) == 2 and waits == [2.0]
+
+
+def test_a_rate_limit_that_keeps_coming_stops_with_groqs_own_reason(waits: list[float]) -> None:
+    vault.set_key(KEY)
+    calls: list[int] = []
+    again = [httpx.Response(429, json=SLOW_DOWN) for _ in range(3)]
+    with pytest.raises(BackendError, match="tokens per minute") as stopped:
+        ask(groq(limited(again, calls)))
+    assert len(calls) == 3 and waits == [2.0, 2.0] and KEY not in str(stopped.value)
+
+
+def test_a_request_bigger_than_the_limit_is_not_retried(waits: list[float]) -> None:
+    vault.set_key(KEY)
+    calls: list[int] = []
+    with pytest.raises(BackendError, match="Requested 9000"):
+        ask(groq(limited([httpx.Response(429, json=TOO_BIG)], calls)))
+    assert len(calls) == 1 and waits == []
+
+
+def test_the_pause_message_carries_groqs_reason_in_portuguese() -> None:
+    text = friendly(BackendError("Groq rate limit: Requested 9000. Please try again in 1s."))
+    assert text.startswith("A Groq respondeu: Groq rate limit: Requested 9000")
+    assert "escolha outro modelo" in text
+    assert "local" not in friendly(BackendError("Groq rate limit reached."))
 
 
 def test_groq_is_built_on_the_fixed_host() -> None:

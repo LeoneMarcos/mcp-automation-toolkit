@@ -179,6 +179,11 @@ def friendly(error: BackendError) -> str:
         return "Não consegui falar com o LM Studio. Ligue o servidor local dele (aba Developer)."
     if text.startswith("LM Studio reports no model"):
         return "O LM Studio não tem nenhum modelo carregado. Carregue um no aplicativo."
+    if "Groq" in text:  # the cloud backend: Groq's own reason is the useful part
+        return (
+            f"A Groq respondeu: {text.rstrip('.')}. "
+            "Tente de novo em instantes ou escolha outro modelo no seletor."
+        )
     return "O servidor do modelo local respondeu com um erro. O detalhe está no log do harness."
 
 

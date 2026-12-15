@@ -430,6 +430,7 @@ const messages = [
   [/^Não consegui falar com o LM Studio/, "Start the local server in LM Studio’s Developer tab."],
   [/^O LM Studio não tem/, "Load a model in LM Studio."],
   [/^O modelo local não conseguiu/, "Invalid model response after retry. Try higher effort or a larger model."],
+  [/^A Groq respondeu: (.+?)\. Tente de novo/, "Groq replied: $1. Try again shortly or pick another model."],
   [/^O servidor do modelo/, "Local model error. Check the server log."],
   [/^Algo deu errado/, "Harness error. Check the server log for details."],
   [/^Algumas verificações/, "Some checks could not run. Check the validation details before resuming."],
