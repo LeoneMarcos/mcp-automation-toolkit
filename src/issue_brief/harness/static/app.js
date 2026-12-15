@@ -511,7 +511,7 @@ function toolRow(d) {
     icon(d.ok ? "terminal" : "circle-x", "relative top-[2px] size-3.5 shrink-0"),
     h("span", { class: "min-w-0 break-all" }, h("span", { class: d.ok ? "font-medium text-foreground" : "font-medium", text: d.name }),
       args ? " " + (args.length > 140 ? args.slice(0, 140) + "…" : args) : "",
-      h("span", { class: "text-muted-foreground", text: " · " + (d.ok ? d.ms + " ms" : T("failed")) })));
+      h("span", { class: "text-muted-foreground", text: " · " + (d.ok ? d.ms + " ms" : T("failed") + (d.error ? ": " + d.error.slice(0, 120) : "")) })));
 }
 function strategyName(strategy) {
   return {direct: T("Targeted fix"), isolate: T("Isolate the cause"),

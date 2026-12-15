@@ -89,9 +89,10 @@ class GroqLLM(LMStudioLLM):
     label = "Groq"
     chat_path = "/chat/completions"
 
-    def __init__(self, client: httpx.AsyncClient, model: str) -> None:
+    def __init__(self, client: httpx.AsyncClient, model: str, max_output: int = 8192) -> None:
         self.base = GROQ_BASE
         self.client, self.model = client, model.strip()
+        self.max_output = max_output
         self.key = ""
 
     async def resolve_model(self) -> str:
@@ -103,6 +104,8 @@ class GroqLLM(LMStudioLLM):
         return self.model
 
     def adjust(self, payload: dict[str, object]) -> None:
+        # Name the output limit instead of living with the model's default, which cut files short.
+        payload["max_completion_tokens"] = self.max_output
         # Groq takes `reasoning_effort` only on some models (gpt-oss) and answers 400 elsewhere.
         if "gpt-oss" not in self.model:
             payload.pop("reasoning_effort", None)

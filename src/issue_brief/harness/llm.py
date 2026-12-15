@@ -46,6 +46,7 @@ class Reply(BaseModel):
     message: ChatMessage
     usage: Usage
     thinking: str = ""  # the model's own reasoning, when the server returns it
+    finish_reason: str = ""  # "stop", "tool_calls", or "length" when the reply was cut off
 
 
 MAX_THINKING_CHARS = 2000
@@ -173,6 +174,7 @@ async def collect_stream(
     calls: list[dict[str, object]] = []
     fragments: dict[int, dict[str, str]] = {}
     usage: dict[str, int] = {}
+    finish = ""
     async for line in response.aiter_lines():
         line = line.strip()
         if not line or line.startswith((":", "event:")):
@@ -193,11 +195,12 @@ async def collect_stream(
             return {
                 "choices": [
                     {
+                        "finish_reason": finish,
                         "message": {
                             "content": "".join(content),
                             "reasoning_content": reasoning,
                             "tool_calls": calls,
-                        }
+                        },
                     }
                 ],
                 "usage": usage,
@@ -217,6 +220,7 @@ async def collect_stream(
             choice = chunk["choices"][0]
             if "message" in choice:
                 return dict(chunk)
+            finish = choice.get("finish_reason") or finish
             delta = choice["delta"]
             for call in delta.get("tool_calls") or []:
                 part = fragments.setdefault(call["index"], {"id": "", "name": "", "arguments": ""})
@@ -319,7 +323,12 @@ class OllamaLLM:
             completion_tokens=int(document.get("eval_count") or 0),
             seconds=perf_counter() - started,
         )
-        return Reply(message=reply, usage=usage, thinking=thinking_of(message, "thinking"))
+        return Reply(
+            message=reply,
+            usage=usage,
+            thinking=thinking_of(message, "thinking"),
+            finish_reason=str(document.get("done_reason") or ""),
+        )
 
     @staticmethod
     def wire(message: ChatMessage) -> dict[str, object]:
@@ -429,7 +438,8 @@ class LMStudioLLM:
             seconds=perf_counter() - started,
         )
         thinking = thinking_of(message, "reasoning_content", "reasoning")
-        return Reply(message=reply, usage=usage, thinking=thinking)
+        finish = str(document["choices"][0].get("finish_reason") or "")
+        return Reply(message=reply, usage=usage, thinking=thinking, finish_reason=finish)
 
     @staticmethod
     def wire(message: ChatMessage) -> dict[str, object]:
@@ -521,7 +531,7 @@ async def open_llm(
         elif choice == "groq":
             from .groq import GroqLLM
 
-            yield GroqLLM(client, model or settings.groq_model)
+            yield GroqLLM(client, model or settings.groq_model, settings.max_output_tokens)
         else:
             raise ValueError(f"Unknown backend: {choice}")
 

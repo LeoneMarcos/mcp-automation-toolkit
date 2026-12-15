@@ -16,6 +16,7 @@ from .workspace import Workspace, WorkspaceError
 
 MAX_RESULT_CHARS = 10_000
 MCP_TOOLS = frozenset({"list_issues", "get_issue"})
+WRITERS = frozenset({"write_file", "append_file"})  # what the self-test must not use
 
 
 def function(
@@ -37,6 +38,13 @@ GENERAL: list[dict[str, object]] = [
     function(
         "write_file",
         "Create or overwrite a text file in the workspace (parent folders are created).",
+        {"path": STRING, "content": STRING},
+        ["path", "content"],
+    ),
+    function(
+        "append_file",
+        "Add text to the end of a file (created if missing). Use it to build a long file in parts "
+        "of about 150 lines: write_file for the first part, then append_file for each next one.",
         {"path": STRING, "content": STRING},
         ["path", "content"],
     ),
@@ -106,7 +114,7 @@ class Toolbox:
     def schemas(self) -> list[dict[str, object]]:
         general = [s for s in GENERAL if self.commands_enabled or "run_command" not in str(s)]
         if self.tester is not None:
-            general = [s for s in general if "write_file" not in str(s)]
+            general = [s for s in general if not any(w in str(s) for w in WRITERS)]
             return [*general, *self.tester.schemas(), *self.mcp_schemas]
         return [*general, *(MEMORY if self.memory else []), *self.mcp_schemas]
 
@@ -135,7 +143,7 @@ class Toolbox:
         if self.tester is not None:
             if self.tester.handles(name):
                 return await self.tester.call(name, args)
-            if name in {"write_file", "save_note"}:
+            if name in WRITERS | {"save_note"}:
                 raise WorkspaceError(
                     "Files cannot change during the self-test. Put what must change in your "
                     "diagnosis: you fix it right after."
@@ -145,6 +153,8 @@ class Toolbox:
             return self.workspace.read(text("path"))
         if name == "write_file":
             return self.workspace.write(text("path"), text("content"))
+        if name == "append_file":
+            return self.workspace.append(text("path"), text("content"))
         if name == "list_files":
             names = self.workspace.listing(text("path", "."))
             return "\n".join(names) if names else "(empty)"

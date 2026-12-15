@@ -18,11 +18,18 @@ from .models import (
 )
 from .selftest import SelfTest, parse_report
 from .skills import catalogue
-from .tools import Toolbox
+from .tools import Toolbox, ToolResult
 
 Emit = Callable[[str, dict[str, object]], None]
 MAX_PARALLEL_CALLS = 8
 NOTE_CHARS = 500
+STUCK_AFTER = 3  # the same failure this many times in a row earns a nudge
+STUCK = "This failed {n} times in a row. Change your approach instead of repeating it."
+CUT_OFF = (
+    "Not executed: your reply was cut off at the output limit, so this call is incomplete. "
+    "Write the file in smaller parts: write_file for the first ~150 lines, then append_file "
+    "for each next part."
+)
 CLOSING = (
     "After completing the work, use your last reply (without tools) to report on the entire "
     "mission in its original language. Return JSON with three plain text fields: "
@@ -229,6 +236,8 @@ async def converse(
     cancelled: Callable[[], bool],
 ) -> str | None:
     """Run the model with tools until it replies without one; None if the person stopped it."""
+    last_failure: tuple[str, str] | None = None
+    streak = 0
     while True:  # no round cap: it ends when the model stops calling tools, or the user stops
         if cancelled():
             return None
@@ -240,21 +249,32 @@ async def converse(
             return message.content.strip()
         calls = message.tool_calls[:MAX_PARALLEL_CALLS]
         messages.append(message.model_copy(update={"tool_calls": calls}))
+        cut = reply.finish_reason == "length"  # a call cut off mid-way must never run
         for call in calls:
             if cancelled():
                 return None
-            result = await toolbox.call(call)
+            result = ToolResult(CUT_OFF, False, 0.0) if cut else await toolbox.call(call)
             meter.tool_calls += 1
-            emit(
-                "tool",
-                {
-                    "name": call.name,
-                    "ok": result.ok,
-                    "ms": round(result.ms),
-                    "args": brief_args(call.arguments),
-                    "meter": meter.snapshot(),
-                },
-            )
+            if result.ok:
+                last_failure, streak = None, 0
+            else:
+                streak = streak + 1 if last_failure == (call.name, result.text) else 1
+                last_failure = (call.name, result.text)
+                if streak >= STUCK_AFTER:
+                    note = STUCK.format(n=streak)
+                    result = ToolResult(f"{result.text}\n\n{note}", False, result.ms)
+            event: dict[str, object] = {
+                "name": call.name,
+                "ok": result.ok,
+                "ms": round(result.ms),
+                "args": brief_args(call.arguments),
+                "meter": meter.snapshot(),
+            }
+            if not result.ok:
+                event["error"] = result.text[:200]
+            if cut:
+                event["truncated"] = True
+            emit("tool", event)
             messages.append(
                 ChatMessage(
                     role="tool",

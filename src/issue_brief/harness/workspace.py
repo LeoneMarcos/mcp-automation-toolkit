@@ -60,6 +60,27 @@ def split_command(command: str, windows: bool | None = None) -> list[str]:
     return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
 
 
+SHELL_TOKENS = {"|", "||", "&&", "&", ";", ">", ">>", "<", "2>", "2>&1", "&>"}
+NO_SHELL = (
+    "No shell here: heredocs, pipes and redirects do not work. Save the script with write_file "
+    "(or append_file for the next parts) and run it, for example: python script.py"
+)
+INLINE_CODE = (
+    "Inline code (python -c) with a ':' or '/' in it is refused, because it looks like a path "
+    "outside the workspace. Save the code with write_file and run: python script.py"
+)
+
+
+def uses_shell_syntax(command: str) -> bool:
+    """A pipe, a redirect or a heredoc as its own token. Quoted text (`python -c "a | b"`) is one
+    token, so it does not count."""
+    try:
+        tokens = split_command(command)
+    except ValueError:  # an unclosed quote is what a heredoc body usually looks like
+        tokens = command.split()
+    return any(t in SHELL_TOKENS or t.startswith("<<") for t in tokens)
+
+
 def looks_like_path(token: str) -> bool:
     return (
         "/" in token
@@ -142,6 +163,14 @@ class Workspace:
             self.created.add(target.relative_to(self.root).as_posix())
         return f"Wrote {len(data)} bytes to {rel}"
 
+    def append(self, rel: str, content: str) -> str:
+        """Add to the end of a file (created if missing), under the same limits as `write`."""
+        target = self.resolve(rel)
+        before = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else ""
+        self.write(rel, before + content)
+        added, total = len(content.encode("utf-8")), target.stat().st_size
+        return f"Appended {added} bytes to {rel} ({total} total)"
+
     def size(self) -> int:
         return sum(p.stat().st_size for p in self.files_under(self.root))
 
@@ -161,11 +190,15 @@ class Workspace:
 
     # -- commands -----------------------------------------------------------------------------
     def check_argv(self, command: str) -> list[str]:
+        if uses_shell_syntax(command):
+            raise WorkspaceError(NO_SHELL)
         argv = parse_command(command, self.commands)
         for part in path_arguments(argv):
             try:
                 self.resolve(part)
             except WorkspaceError:
+                if any(c.isspace() for c in part):
+                    raise WorkspaceError(INLINE_CODE) from None
                 raise WorkspaceError(f"Argument '{part}' points outside the workspace.") from None
         return argv
 

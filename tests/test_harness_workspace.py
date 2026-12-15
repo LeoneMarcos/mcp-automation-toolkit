@@ -90,15 +90,43 @@ def test_commands_run_in_the_workspace_with_a_clean_environment(tmp_path: Path) 
     assert str(workspace.root) in output and "do-not-leak" not in output
 
 
-@pytest.mark.skipif(os.name == "nt", reason="needs the Unix cat")
-def test_no_shell_means_no_redirects_or_pipes(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat a.txt > /tmp/out.txt",
+        "cat a.txt | wc",
+        "python a.py >> log.txt",
+        "python a.py 2>&1",
+        "python - <<'PYEOF'\nprint('hi')\nPYEOF",
+        "python3 - <<'PYEOF'\nx = '''<a href=\"/x\">'''\n",  # an unclosed quote, as a heredoc body
+    ],
+)
+def test_shell_syntax_is_refused_with_what_to_do_instead(tmp_path: Path, command: str) -> None:
+    with pytest.raises(WorkspaceError, match="write_file"):
+        asyncio.run(make(tmp_path).run(command))
+
+
+def test_a_pipe_inside_quotes_is_just_text(tmp_path: Path) -> None:
+    code, output = asyncio.run(make(tmp_path).run('python -c "print(1 | 2)"'))
+    assert code == 0 and output.strip() == "3"
+
+
+def test_inline_code_with_a_colon_says_to_save_a_script(tmp_path: Path) -> None:
+    with pytest.raises(WorkspaceError, match="write_file"):
+        asyncio.run(make(tmp_path).run("python -c \"\nprint('size:', 1/2)\n\""))
+
+
+def test_append_builds_a_file_in_parts_under_the_same_limits(tmp_path: Path) -> None:
     workspace = make(tmp_path)
-    workspace.write("a.txt", "x")
-    with pytest.raises(WorkspaceError):  # '/tmp/out.txt' is an argument that leaves the workspace
-        asyncio.run(workspace.run("cat a.txt > /tmp/out.txt"))
-    code, output = asyncio.run(workspace.run("cat a.txt | wc"))  # '|' is just an argument to cat
-    assert code != 0 and "No such file" in output
-    assert not Path("/tmp/out.txt").exists()
+    workspace.append("page.html", "<html>")  # created when missing
+    workspace.append("page.html", "<body></body>")
+    workspace.append("page.html", "</html>")
+    assert workspace.read("page.html") == "<html><body></body></html>"
+    assert "page.html" in workspace.created
+    with pytest.raises(WorkspaceError):
+        workspace.append("page.html", "x" * MAX_FILE_BYTES)
+    with pytest.raises(WorkspaceError):
+        workspace.append("../escape.txt", "x")
 
 
 def test_a_command_that_runs_too_long_is_killed(tmp_path: Path) -> None:

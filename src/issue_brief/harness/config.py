@@ -43,6 +43,7 @@ class Settings:
     lmstudio_url: str = "http://127.0.0.1:1234"
     lmstudio_model: str = ""  # empty: use the first model LM Studio reports as loaded
     groq_model: str = ""  # empty: qwen/qwen3.8-27b when the API lists it (the key is in vault.py)
+    max_output_tokens: int = 8192  # per reply; sent to Groq, whose default cut files short
     request_timeout: float = 600.0
     home: Path = Path(".harness")
     # Base folder where missions create their isolated workspaces. None: <home>/missions. A choice
@@ -105,6 +106,7 @@ class Settings:
             lmstudio_url=env.get("LMSTUDIO_URL", cls.lmstudio_url),
             lmstudio_model=env.get("LMSTUDIO_MODEL", "").strip(),
             groq_model=env.get("GROQ_MODEL", "").strip(),
+            max_output_tokens=_int(env, "HARNESS_MAX_OUTPUT_TOKENS", cls.max_output_tokens),
             request_timeout=float(_int(env, "HARNESS_REQUEST_TIMEOUT", 600)),
             home=Path(env.get("HARNESS_HOME", ".harness")),
             workspaces=Path(raw_workspaces) if raw_workspaces else None,
