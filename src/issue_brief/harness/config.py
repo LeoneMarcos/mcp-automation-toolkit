@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, get_args
 
-Backend = Literal["offline", "ollama", "lmstudio"]
+Backend = Literal["offline", "ollama", "lmstudio", "groq"]
 StateBackend = Literal["sqlite", "postgres"]
 Effort = Literal["low", "medium", "high"]
 BACKENDS: tuple[str, ...] = get_args(Backend)
@@ -42,6 +42,7 @@ class Settings:
     ollama_num_ctx: int = 16384
     lmstudio_url: str = "http://127.0.0.1:1234"
     lmstudio_model: str = ""  # empty: use the first model LM Studio reports as loaded
+    groq_model: str = ""  # empty: qwen/qwen3.8-27b when the API lists it (the key is in vault.py)
     request_timeout: float = 600.0
     home: Path = Path(".harness")
     # Base folder where missions create their isolated workspaces. None: <home>/missions. A choice
@@ -103,6 +104,7 @@ class Settings:
             ollama_num_ctx=_int(env, "OLLAMA_NUM_CTX", cls.ollama_num_ctx),
             lmstudio_url=env.get("LMSTUDIO_URL", cls.lmstudio_url),
             lmstudio_model=env.get("LMSTUDIO_MODEL", "").strip(),
+            groq_model=env.get("GROQ_MODEL", "").strip(),
             request_timeout=float(_int(env, "HARNESS_REQUEST_TIMEOUT", 600)),
             home=Path(env.get("HARNESS_HOME", ".harness")),
             workspaces=Path(raw_workspaces) if raw_workspaces else None,

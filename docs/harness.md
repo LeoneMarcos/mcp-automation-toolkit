@@ -2,7 +2,7 @@
 
 Uma missão passa por quatro tempos. Um agente único executa; um humano aprova o plano; uma
 validação final confere cada versão do resultado. Tudo roda na sua máquina (Ollama, LM Studio ou o modo
-offline determinístico) e nada chama API paga ou de nuvem.
+offline determinístico) e nada chama API paga ou de nuvem, a não ser que você escolha a Groq (opcional, veja abaixo).
 
 ```text
 missão ─► 1 ESCOPO ─► 2 PLANO ─► (aprovação humana) ─► 3 EXECUÇÃO ─► 4 VALIDAÇÃO FINAL
@@ -37,6 +37,21 @@ uv run --locked issue-brief-harness
    *Developer* e inicie o servidor local (porta 1234).
    ```bash
    export HARNESS_BACKEND=lmstudio          # LMSTUDIO_MODEL vazio = primeiro modelo carregado
+   uv run --locked issue-brief-harness
+   ```
+4. **Groq (nuvem, opcional):** o único backend que sai do seu PC. Com ele selecionado, o texto da
+   missão e o conteúdo dos arquivos da pasta de trabalho são enviados à Groq. O host é fixo
+   (`https://api.groq.com/openai/v1`) e a lista de modelos vem da própria API; o padrão é
+   `qwen/qwen3.8-27b` quando ela o lista (troque com `GROQ_MODEL` ou no seletor).
+   A chave **não vai para variável de ambiente nem para arquivo**: abra **Configurações → Chave da
+   Groq**, cole a chave (`gsk_…`) e clique em **Salvar no cofre do Windows**. O harness testa a
+   chave na Groq antes de guardar e a grava no Gerenciador de Credenciais (criptografada pelo
+   DPAPI da sua conta; serviço `my-harness`, usuário `groq`, visível em `cmdkey /list`). A chave
+   nunca volta para a página, nem aparece em log, banco, evento ou `preferences.json`; **Remover
+   chave** apaga a credencial. Sem cofre (Docker, servidor Linux), `GROQ_API_KEY` serve de
+   alternativa e o cofre, quando existe, tem prioridade.
+   ```bash
+   export HARNESS_BACKEND=groq              # opcional: Groq como servidor padrão
    uv run --locked issue-brief-harness
    ```
    Também dá para trocar o servidor e o modelo na própria UI, no chip de modelo do campo de
@@ -373,7 +388,7 @@ O harness foi pensado para rodar no Windows (PowerShell) e no Linux.
 
 ## Mapa do código (`src/issue_brief/harness/`)
 
-`config.py` (env) · `llm.py` (Ollama, LM Studio, saída estruturada) · `offline.py` (modelo
+`config.py` (env) · `llm.py` (Ollama, LM Studio, saída estruturada) · `groq.py` (backend de nuvem opcional) · `vault.py` (chave da Groq no cofre do sistema) · `offline.py` (modelo
 determinístico) · `durable.py` (inbox, timers, outbox e lease em SQLite/PostgreSQL) · `outbox.py` (dispatcher) · `memory.py` · `models.py` (Pydantic estrito: plano, critérios, missão) · `planner.py` (escopo e
 plano) · `meter.py` (tempo/tokens reais, estimativas, limites) · `workspace.py` (a fronteira) ·
 `tools.py` · `executor.py` · `validator.py` (reusa `check_report`) · `mission.py` (máquina de estados e

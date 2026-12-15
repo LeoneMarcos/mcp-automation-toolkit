@@ -120,7 +120,7 @@ O registro preserva apenas os argumentos estruturados permitidos (estado e ID) e
 Uma missão em quatro tempos: **escopo** (perguntas clicáveis se estiver aberto) → **plano** com
 tarefas, critérios de conclusão e estimativas de tempo/tokens → **sua aprovação** → **execução** por
 um agente único numa pasta isolada, com ferramentas MCP e gerais → **validação única no final**, com
-retentativas limitadas. Backends 100% locais: Ollama (Qwen), LM Studio ou o modo offline.
+retentativas limitadas. Backends locais: Ollama (Qwen), LM Studio ou o modo offline; opcionalmente a Groq (nuvem), com a chave guardada no cofre do Windows.
 
 ```bash
 uv run --locked issue-brief-harness     # UI em http://127.0.0.1:8000/

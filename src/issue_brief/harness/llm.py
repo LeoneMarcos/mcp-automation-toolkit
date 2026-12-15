@@ -1,6 +1,8 @@
-"""Local chat backends: Ollama, LM Studio (OpenAI-compatible) and a deterministic offline model.
+"""Chat backends: Ollama, LM Studio (OpenAI-compatible), a deterministic offline model and, opt-in,
+Groq (groq.py).
 
-Every backend is loopback-only: no proxy, no redirects, no cloud model names.
+Ollama and LM Studio are loopback-only: no proxy, no redirects, no cloud model names. Groq is the
+single cloud backend, on a fixed host, and needs a key saved in the vault.
 """
 
 import json
@@ -332,12 +334,26 @@ class OllamaLLM:
 
 
 class LMStudioLLM:
+    """An OpenAI-compatible chat server. `GroqLLM` reuses `chat` and overrides the small hooks
+    (`label`, `chat_path`, `adjust`, `reject`)."""
+
     preview: Callable[[str], None] | None = None
     backend = "lmstudio"
+    label = "LM Studio"
+    chat_path = "/v1/chat/completions"
 
     def __init__(self, client: httpx.AsyncClient, url: str, model: str) -> None:
         self.base = loopback_origin(url, "LMSTUDIO_URL")
         self.client, self.model = client, model.strip()
+
+    def adjust(self, payload: dict[str, object]) -> None:
+        """Last chance to fit the payload to this server. LM Studio takes it as built."""
+
+    def reject(self, error: httpx.HTTPStatusError) -> BackendError:
+        detail = error.response.text[:200].replace("\n", " ")
+        return BackendError(
+            f"{self.label} rejected the request ({error.response.status_code}): {detail}"
+        )
 
     async def resolve_model(self) -> str:
         if not self.model:
@@ -373,28 +389,28 @@ class LMStudioLLM:
             }
         elif tools:
             payload["tools"] = tools
+        self.adjust(payload)
         started = perf_counter()
         try:
             response = await chat_request(
-                self.client, self.base + "/v1/chat/completions", payload, self.preview, ollama=False
+                self.client, self.base + self.chat_path, payload, self.preview, ollama=False
             )
             response.raise_for_status()
         except httpx.ConnectError:
             raise BackendError(
                 "Cannot reach LM Studio. Start its local server (Developer tab)."
+                if self.backend == "lmstudio"
+                else f"Cannot reach {self.label}. Check the internet connection."
             ) from None
         except httpx.HTTPStatusError as error:
-            detail = error.response.text[:200].replace("\n", " ")
-            raise BackendError(
-                f"LM Studio rejected the request ({error.response.status_code}): {detail}"
-            ) from None
+            raise self.reject(error) from None
         except httpx.HTTPError as error:
-            raise BackendError(f"LM Studio request failed: {type(error).__name__}.") from None
+            raise BackendError(f"{self.label} request failed: {type(error).__name__}.") from None
         document = response.json()
         try:
             message = document["choices"][0]["message"]
         except (KeyError, IndexError, TypeError):
-            raise BackendError("Invalid LM Studio response: missing message.") from None
+            raise BackendError(f"Invalid {self.label} response: missing message.") from None
         calls = [
             ToolCall(
                 id=str(item.get("id") or f"call_{index}"),
@@ -468,6 +484,10 @@ async def installed_models(settings: Settings, backend: str) -> list[str]:
     if backend == "offline":
         return ["deterministic"]
     async with local_client(settings) as client:
+        if backend == "groq":
+            from .groq import list_groq_models
+
+            return await list_groq_models(client)
         if backend == "ollama":
             return await list_ollama_models(
                 client, loopback_origin(settings.ollama_url, "OLLAMA_URL")
@@ -498,6 +518,10 @@ async def open_llm(
             )
         elif choice == "lmstudio":
             yield LMStudioLLM(client, settings.lmstudio_url, model or settings.lmstudio_model)
+        elif choice == "groq":
+            from .groq import GroqLLM
+
+            yield GroqLLM(client, model or settings.groq_model)
         else:
             raise ValueError(f"Unknown backend: {choice}")
 

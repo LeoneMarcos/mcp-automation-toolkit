@@ -22,9 +22,11 @@ from pydantic import Field
 
 from ..api import create_app, source_from_env
 from ..domain import StrictModel
+from . import vault
 from .artifacts import HEADERS, POLICY, artifact, open_folder
 from .config import Backend, Effort, Settings
-from .llm import BackendError, installed_models
+from .groq import DEFAULT_MODEL, list_groq_models
+from .llm import BackendError, installed_models, local_client
 from .mission import Harness, Rejected
 from .prefs import PreferenceError
 from .store import MISSION_ID
@@ -73,6 +75,10 @@ class NewSchedule(StrictModel):
 
 class Instructions(StrictModel):
     text: Annotated[str, Field(max_length=4000)]
+
+
+class GroqKey(StrictModel):
+    key: Annotated[str, Field(min_length=1, max_length=vault.MAX_KEY_LENGTH)]
 
 
 class WorkspaceBase(StrictModel):
@@ -135,6 +141,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
         "app.css": "text/css",
         "i18n.js": "text/javascript",
         "app.js": "text/javascript",
+        "groq.js": "text/javascript",
         "theme.js": "text/javascript",
         "icons.svg": "image/svg+xml",
         "inter.woff2": "font/woff2",
@@ -176,9 +183,12 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
         return {
             "backend": s.backend,
             "effort": s.effort,
-            "backends": ["offline", "ollama", "lmstudio"],
+            "backends": ["offline", "ollama", "lmstudio", "groq"],
             "ollama_model": s.ollama_model,
             "lmstudio_model": s.lmstudio_model,
+            "groq_model": s.groq_model or DEFAULT_MODEL,
+            "groq_configured": bool(vault.get_key()),  # never the key itself
+            "groq_stored": vault.has_stored_key(),
             "commands": list(s.allowed_commands),
             "issues": s.issues is not None,
             "state": s.state_backend,
@@ -187,6 +197,26 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
             "min_schedule_minutes": s.min_schedule_minutes,
             "workspace": workspace_info(),
         }
+
+    @app.put("/harness/groq-key", dependencies=write)
+    async def save_groq_key(body: GroqKey) -> dict[str, object]:
+        """Test the key against Groq, then keep it in the vault. Nothing here echoes it."""
+        key = body.key.strip()
+        try:
+            async with local_client(harness.settings) as client:
+                names = await list_groq_models(client, key)
+            vault.set_key(key)
+        except (BackendError, vault.VaultError) as error:
+            raise HTTPException(422, str(error)) from None
+        return {"configured": True, "models": len(names)}
+
+    @app.delete("/harness/groq-key", dependencies=write)
+    async def remove_groq_key() -> dict[str, object]:
+        try:
+            vault.delete_key()
+        except vault.VaultError as error:
+            raise HTTPException(422, str(error)) from None
+        return {"configured": bool(vault.get_key())}
 
     @app.get("/harness/notifications", dependencies=read)
     async def notifications(after: int = 0, unseen: bool = False) -> dict[str, object]:

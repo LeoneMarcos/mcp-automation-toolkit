@@ -15,7 +15,7 @@ const S = { sections: {},
 
 let BACKENDS, EFFORTS, PHASE;
 function labels() {
-  BACKENDS = { offline: T("Offline (test)"), ollama: "Ollama", lmstudio: "LM Studio" };
+  BACKENDS = { offline: T("Offline (test)"), ollama: "Ollama", lmstudio: "LM Studio", groq: T("Groq (cloud)") };
   EFFORTS = { low: T("Low"), medium: T("Medium"), high: T("High") };
   PHASE = {
     scoping: T("Assessing scope"), clarifying: T("Waiting for answers"), planning: T("Building the plan"),
@@ -116,9 +116,10 @@ function shortPath(p) {
   return parts.length <= 2 ? p : "…" + sep + parts.slice(-2).join(sep);
 }
 
+const defaultModel = (backend, cfg) => ({ ollama: cfg.ollama_model, lmstudio: cfg.lmstudio_model, groq: cfg.groq_model })[backend] || "";
 async function pickBackend(backend) {
   const cfg = S.cfg;
-  $("model").value = backend === "ollama" ? cfg.ollama_model : backend === "lmstudio" ? cfg.lmstudio_model : "";
+  $("model").value = defaultModel(backend, cfg);
   $("model").disabled = backend === "offline";
   await loadModels();
   refreshComposer();
@@ -139,8 +140,9 @@ async function loadModels() {
   catch (e) { if (asked === modelsAsked) note.textContent = e.message; return; }
   if (asked !== modelsAsked || backend !== chosen("backend")) return;
   showModels(r.models);
-  note.textContent = r.error ? T("Cannot reach ") + BACKENDS[backend] + T(". Is it running?")
+  note.textContent = r.error ? (backend === "groq" ? r.error : T("Cannot reach ") + BACKENDS[backend] + T(". Is it running?"))
     : plural(r.models.length, T("installed model"), T("installed models")) + T(". Select one or type a name.");
+  if (backend === "groq") note.textContent += " " + T("Mission text and files are sent to Groq (cloud).");
 }
 function showModels(models) {
   const current = $("model").value.trim();
@@ -182,7 +184,7 @@ function resetPickers() {
   const cfg = S.cfg;
   radios($("backend"), "backend", BACKENDS, cfg.backend, pickBackend);
   radios($("effort"), "effort", EFFORTS, cfg.effort, () => refreshComposer());
-  $("model").value = cfg.backend === "ollama" ? cfg.ollama_model : cfg.backend === "lmstudio" ? cfg.lmstudio_model : "";
+  $("model").value = defaultModel(cfg.backend, cfg);
   $("model").disabled = cfg.backend === "offline";
   loadModels();
 }
@@ -1242,7 +1244,7 @@ $("desktop").onclick = async () => {
 };
 
 // ---- settings: instructions, recurring missions, diagnostics ---------------------------------
-const TABS = { tabInstr: "paneInstr", tabSched: "paneSched", tabDiag: "paneDiag" };
+const TABS = { tabInstr: "paneInstr", tabSched: "paneSched", tabGroq: "paneGroq", tabDiag: "paneDiag" };
 function selectTab(which) {
   for (const [tab, pane] of Object.entries(TABS)) {
     $(tab).setAttribute("aria-selected", String(tab === which)); $(pane).hidden = tab !== which;
@@ -1258,6 +1260,7 @@ async function loadSettings(readInstructions = true) {
   $("schedWith").textContent = T("Uses the model selected in the message box · ") + modelText(c.backend, c.model) +
     T(" · effort ") + EFFORTS[c.effort].toLowerCase() + T(". Allow at least ") + S.cfg.min_schedule_minutes + T(" min between runs.");
   renderDiag();
+  if (typeof renderGroqKey === "function") renderGroqKey(); // groq.js loads right after this file
   try {
     if (readInstructions) $("instructions").value = (await api("/memory")).instructions;
     const list = await api("/schedules"), box = $("schedules"); box.replaceChildren();
@@ -1274,7 +1277,7 @@ async function loadSettings(readInstructions = true) {
 function renderDiag() {
   const c = S.cfg, box = $("diag"); box.replaceChildren();
   const rows = [
-    [T("Default server"), BACKENDS[c.backend]], [T("Default Ollama model"), c.ollama_model], [T("Default LM Studio model"), c.lmstudio_model],
+    [T("Default server"), BACKENDS[c.backend]], [T("Default Ollama model"), c.ollama_model], [T("Default LM Studio model"), c.lmstudio_model], [T("Default Groq model"), c.groq_model],
     [T("Default effort"), EFFORTS[c.effort]], [T("State storage"), c.state === "postgres" ? "PostgreSQL" : "SQLite"],
     [T("Worker"), c.worker ? T("active in this process") : T("in another process")],
     [T("Allowed commands"), c.commands.length ? c.commands.join(", ") : T("none")],

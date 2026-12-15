@@ -12,6 +12,7 @@
 <script src="/static/theme.js"></script>
 <script src="/static/i18n.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script src="/static/groq.js" defer></script>
 </head>
 <body class="h-dvh overflow-hidden">
 
@@ -235,6 +236,7 @@
     <div class="flex gap-1 overflow-x-auto border-b px-5" role="tablist">
       <button id="tabInstr" class="tab" type="button" role="tab" aria-selected="true" aria-controls="paneInstr">Instructions</button>
       <button id="tabSched" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneSched">Recurring</button>
+      <button id="tabGroq" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneGroq">Groq key</button>
       <button id="tabDiag" class="tab" type="button" role="tab" aria-selected="false" aria-controls="paneDiag">Diagnostics</button>
     </div>
     <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
@@ -267,6 +269,17 @@
           <h3 class="mb-1 text-sm font-semibold">Scheduled</h3>
           <div id="schedules"></div>
         </div>
+      </section>
+      <section id="paneGroq" role="tabpanel" aria-labelledby="tabGroq" class="space-y-3" hidden>
+        <p class="text-sm text-muted-foreground">Groq is a cloud service. With it selected, the mission text and the contents of its files are sent to Groq. Your key is sent once to this computer’s server and kept in the Windows Credential Manager, encrypted for your user. It is never shown again.</p>
+        <label class="label" for="groqKey">Groq API key</label>
+        <input id="groqKey" class="field font-mono text-[13px]" type="password" spellcheck="false" autocomplete="off" maxlength="300" placeholder="gsk_…">
+        <div class="flex flex-wrap items-center gap-3">
+          <button id="groqSave" class="btn" type="button">Save to the Windows vault</button>
+          <button id="groqRemove" class="btn btn-ghost" type="button" hidden>Remove key</button>
+        </div>
+        <p id="groqState" class="hint" role="status"></p>
+        <p id="groqErr" class="error" role="alert"></p>
       </section>
       <section id="paneDiag" role="tabpanel" aria-labelledby="tabDiag" class="space-y-4" hidden>
         <p class="text-sm text-muted-foreground">Local server configuration and troubleshooting details.</p>

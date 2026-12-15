@@ -136,7 +136,7 @@ class Observed:
         activity = self.harness.activity.get(self.mission.id)
         if activity is not None:
             activity.model_since = time.time()
-            if isinstance(self.inner, (OllamaLLM, LMStudioLLM)):
+            if isinstance(self.inner, (OllamaLLM, LMStudioLLM)):  # GroqLLM is an LMStudioLLM
                 self.inner.preview = activity.preview
         try:
             reply = await self.inner.chat(messages, tools=tools, schema=schema, effort=effort)
