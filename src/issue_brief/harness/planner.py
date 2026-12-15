@@ -29,6 +29,13 @@ from .workspace import WorkspaceError, parse_command, path_arguments, safe_relat
 
 EXECUTOR_OVERHEAD_TOKENS = 700  # system prompt, tool schemas and skill catalogue
 
+# What a small model needs to see to fix a criterion that lacks a field (sent back as feedback).
+FIELD_EXAMPLES = {
+    "path": '{"kind": "file_exists", "path": "index.html", "description": "index.html exists"}',
+    "text": '{"kind": "file_contains", "path": "index.html", "text": "hero", "description": "x"}',
+    "command": '{"kind": "command_succeeds", "command": "python main.py", "description": "x"}',
+}
+
 
 class Scoped(StrictModel):
     assessment: ScopeAssessment
@@ -70,7 +77,10 @@ def criterion_from(draft: CriterionDraft, number: int, allowed: frozenset[str]) 
 
     def need(value: str, label: str) -> str:
         if not value.strip():
-            raise ValueError(f"Criterion {draft.description!r} ({draft.kind}) needs '{label}'.")
+            raise ValueError(
+                f'Criterion {draft.description!r} ({draft.kind}) needs the field "{label}"'
+                f" (its own key, not only the description). Example: {FIELD_EXAMPLES[label]}"
+            )
         return value
 
     if draft.kind == "file_exists":
