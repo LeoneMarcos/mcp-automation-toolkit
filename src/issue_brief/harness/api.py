@@ -135,6 +135,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
         "app.css": "text/css",
         "i18n.js": "text/javascript",
         "app.js": "text/javascript",
+        "think.js": "text/javascript",
         "theme.js": "text/javascript",
         "icons.svg": "image/svg+xml",
         "inter.woff2": "font/woff2",

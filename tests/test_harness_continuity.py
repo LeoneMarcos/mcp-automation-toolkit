@@ -403,11 +403,12 @@ def test_model_endpoint_and_open_folder_work_in_every_state(
 def test_the_mission_screen_always_shows_the_folder_and_keeps_the_model_chip_live() -> None:
     page = (SRC / "static" / "index.html").read_text(encoding="utf-8")
     code = (SRC / "static" / "app.js").read_text(encoding="utf-8")
-    for element in ('id="folderBar"', 'id="folderPath"', 'id="folderOpen"', 'id="folderCopy"'):
-        assert element in page
-    # the bar depends only on there being a mission and a path, never on its phase
-    bar = code[code.index("function renderFolderBar") : code.index('$("folderOpen").onclick')]
-    assert "phase" not in bar and "bar.hidden = !m || !m.workspace" in bar
+    assert 'id="folderOpen"' in page  # one button in the header; the path bar and Copy are gone
+    for gone in ('id="folderBar"', 'id="folderPath"', 'id="folderCopy"'):
+        assert gone not in page
+    # the button depends only on there being a mission and a path, never on its phase
+    button = code[code.index("function renderFolderButton") : code.index('$("folderOpen").onclick')]
+    assert "phase" not in button and "b.hidden = !m || !m.workspace" in button
     assert 'const IDLE = ["paused", "awaiting_approval", "clarifying"]' in code
     assert '$("modelChip").disabled = !(fresh || switchable)' in code
     assert "Continue" in code and "fresh budget" not in code

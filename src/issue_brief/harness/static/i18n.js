@@ -222,6 +222,7 @@ const PT = {
   "Answer the questions in the card above.": "As respostas vão no cartão de perguntas, acima.",
   "You can stop anytime. Files already created stay in the mission folder.": "Pode parar quando quiser: o que já foi feito fica na pasta da missão.",
   "Model reasoning": "Raciocínio do modelo",
+  "Reasoning": "Raciocínio",
   "I understand the mission.": "Entendi a missão.",
   "Assumptions": "Vou assumir:",
   "I need a few details before planning.": "Antes de planejar, preciso de umas respostas.",

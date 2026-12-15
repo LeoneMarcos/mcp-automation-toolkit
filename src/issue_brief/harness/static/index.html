@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/theme.js"></script>
 <script src="/static/i18n.js" defer></script>
+<script src="/static/think.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body class="h-dvh overflow-hidden">
@@ -63,6 +64,9 @@
       <h1 id="title" class="min-w-0 truncate px-1 text-[15px] font-medium">New mission</h1>
       <span id="phaseBadge" class="badge max-sm:hidden" hidden></span>
       <div class="ml-auto flex items-center gap-0.5">
+        <button id="folderOpen" class="btn btn-ghost btn-icon" type="button" aria-label="Open folder" title="Open folder" hidden>
+          <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg>
+        </button>
         <button id="bell" class="btn btn-ghost btn-icon relative" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notifPanel" title="Notifications">
           <svg class="icon size-[18px]" aria-hidden="true"><use href="/static/icons.svg#bell"/></svg>
           <span id="badge" class="absolute top-1 right-1 min-w-4 rounded-full bg-foreground px-1 text-center text-[10px] leading-4 font-semibold text-background" hidden>0</span>
@@ -99,19 +103,6 @@
       </details>
       <div id="repairProgress" role="status" class="mx-auto mt-2 max-w-3xl rounded-xl bg-muted px-4 py-2 text-sm" hidden></div>
     </div>
-    <div class="shrink-0 px-3" id="folderBar" hidden>
-      <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-2 py-2 text-[13px]">
-        <svg class="icon size-4 shrink-0" aria-hidden="true"><use href="/static/icons.svg#folder"/></svg>
-        <code id="folderPath" class="path min-w-0 flex-1 break-all select-all" title="Mission folder"></code>
-        <button id="folderOpen" class="btn btn-outline btn-sm" type="button">
-          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span>Open folder</span>
-        </button>
-        <button id="folderCopy" class="btn btn-ghost btn-sm" type="button">
-          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#copy"/></svg><span>Copy</span>
-        </button>
-        <p id="folderErr" class="error w-full" role="alert"></p>
-      </div>
-    </div>
     <main id="scroller" class="min-h-0 flex-1 overflow-y-auto">
       <section id="welcome" class="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10">
         <svg class="mb-6 size-12 text-foreground" viewBox="0 0 32 32" aria-hidden="true"><use href="#mark"/></svg>
@@ -125,13 +116,10 @@
         </ol>
       </section>
       <div id="thread" class="thread" hidden></div>
+      <div id="live" class="thread live" hidden aria-live="off"></div>
     </main>
 
     <footer class="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-      <details id="preview" class="mx-auto mb-2 max-w-3xl text-sm" hidden>
-        <summary class="cursor-pointer font-medium">Model reasoning</summary>
-        <p class="thinking mt-1 max-h-[15dvh] overflow-auto" id="previewText"></p>
-      </details>
       <div id="status" class="statusbar" role="status" hidden>
         <span id="statusIcon" class="grid size-5 shrink-0 place-items-center"></span>
         <span class="min-w-0 flex-1 line-clamp-2">
