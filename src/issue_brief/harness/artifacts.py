@@ -37,7 +37,8 @@ RESOURCES = {
 # Even if opened outside the iframe, untrusted HTML has an opaque origin and no API access.
 POLICY = (
     "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {root}; "
-    "style-src 'unsafe-inline' {root}; img-src data: {root}; font-src data: {root}; "
+    "style-src 'unsafe-inline' {root} https:; img-src data: {root} https:; "
+    "font-src data: {root} https:; "
     "media-src data: {root}; connect-src {root}; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 )
