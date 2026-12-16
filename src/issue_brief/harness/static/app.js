@@ -712,7 +712,8 @@ function finalCard(m) {
 
   const files = h("div", { class: "flex flex-wrap gap-1.5" }, h("span", { class: "text-[13px] text-muted-foreground", text: T("Loading files…") }));
   const preview = h("div");
-  loadFiles(m, files, preview, delivery);
+  const page = h("button", { class: "btn btn-sm", type: "button", hidden: true }, icon("external-link"), T("Open page"));
+  loadFiles(m, files, preview, delivery, page);
   const launch = h("button", { class: "btn btn-outline btn-sm", type: "button", title: m.workspace },
     icon("folder-open"), T("Open folder"));
   launch.onclick = async () => {
@@ -722,7 +723,8 @@ function finalCard(m) {
   body.append(
     h("div", { class: "space-y-2" },
       h("div", { class: "flex items-center justify-between gap-2" },
-        h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Files") }), launch),
+        h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Files") }),
+        h("div", { class: "flex flex-wrap items-center gap-1.5" }, page, launch)),
       files, preview),
     h("p", { class: "text-[12px] text-muted-foreground", text: T("Model · ") + fmt(t.seconds) + T(" of work · ") + num(t.tokens) + " tokens · " + plural(t.calls || 0, T("call"), T("calls")) }));
   const again = h("button", { class: "btn btn-outline btn-sm", type: "button" }, icon("message-square-plus"), h("span", { text: T("New mission") }));
@@ -733,7 +735,7 @@ function finalCard(m) {
   card.append(body, h("div", { class: "chat-card-foot" }, again, elsewhere));
   return agent(card);
 }
-async function loadFiles(m, box, preview, delivery) {
+async function loadFiles(m, box, preview, delivery, page) {
   const mid = m.id;
   const scroller = $("scroller");
   try {
@@ -744,6 +746,7 @@ async function loadFiles(m, box, preview, delivery) {
     if (!list.length) { box.append(h("span", { class: "text-[13px] text-muted-foreground", text: T("This folder is empty.") })); return; }
     const displayable = list.filter(f => /\.(html?|png|jpe?g|webp|gif|avif)$/i.test(f));
     const first = webEntry(displayable, m.plan?.entry_point) || displayable[0];
+    if (page && first && /\.html?$/i.test(first)) { page.hidden = false; page.title = first; page.onclick = () => openPage(mid, first); }
     const key = first && m.approved_hash ? (await api("/missions/" + mid + "/preview-key")).key : null;
     if (key) previewFile(mid, key, first, preview);
     for (const f of list) {
@@ -753,6 +756,11 @@ async function loadFiles(m, box, preview, delivery) {
     }
     if (stick && box.isConnected) scroller.scrollTop = scroller.scrollHeight;
   } catch (e) { box.replaceChildren(h("span", { class: "text-[13px] text-muted-foreground", text: e.message })); }
+}
+// A web page of the mission, straight from disk in the default browser: no server to run.
+async function openPage(mid, name) {
+  try { await api("/missions/" + mid + "/open-file", "POST", { name }); }
+  catch (e) { toast(e.message); }
 }
 async function openFile(mid, name) {
   $("fileTitle").textContent = name; $("fileBody").textContent = T("Loading…"); $("fileDialog").showModal();
@@ -1027,9 +1035,11 @@ function previewFile(mid, key, name, host) {
       dialog.onclose = () => host.prepend(media);
       dialog.showModal();
     } });
+  const external = h("button", { class: "btn btn-ghost btn-sm", type: "button", title: T("Open page") + " · " + name,
+    onclick: () => openPage(mid, name) }, icon("external-link"), T("Open page"));
   host.replaceChildren(media, h("div", { class: "mt-2 flex items-center gap-1" },
     h("span", { class: "mr-auto truncate font-mono text-xs text-muted-foreground", text: name }),
-    html && source, expand));
+    html && external, html && source, expand));
 }
 
 // The mission folder is one button in the header, from the first moment to the last, so the work

@@ -66,6 +66,26 @@ def artifact(workspace: Workspace, name: str) -> tuple[bytes, str]:
     return data, mime
 
 
+WEB_PAGE = frozenset({".html", ".htm"})
+
+
+def open_file(path: Path) -> None:
+    """Open a web page of the workspace in the default browser, straight from disk (no server).
+    Only .html/.htm, so this can never launch a program."""
+    if (
+        not path.is_absolute()
+        or path.suffix.lower() not in WEB_PAGE
+        or not path.is_file()
+        or path.resolve() != path
+    ):
+        raise OSError("Unavailable page.")
+    if sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined]
+    else:
+        command = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.run([command, str(path)], check=True, timeout=8, capture_output=True)
+
+
 def open_folder(folder: Path) -> None:
     if not folder.is_absolute() or not folder.is_dir() or folder.resolve() != folder:
         raise OSError("Unavailable workspace.")

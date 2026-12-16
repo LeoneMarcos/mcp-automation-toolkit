@@ -107,6 +107,7 @@ const PT = {
   "Stop the server with Ctrl+C.": "Encerre o servidor com Ctrl+C.",
   "Choose a file below or open the mission folder.": "Selecione um arquivo abaixo ou abra a pasta da missão.",
   "Open folder": "Abrir pasta",
+  "Open page": "Abrir página",
   "New mission in another folder": "Nova missão em outra pasta",
   "View source": "Ver código",
   "Expand": "Ampliar",

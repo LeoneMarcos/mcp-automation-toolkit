@@ -124,6 +124,7 @@ retentativas limitadas. Backends 100% locais: Ollama (Qwen), LM Studio ou o modo
 
 ```bash
 uv run --locked issue-brief-harness     # UI em http://127.0.0.1:8000/
+# No Windows, sem terminal: duplo clique em scripts\iniciar-harness.cmd (sobe e abre a tela).
 ```
 
 A UI é um chat local (sem build em tempo de execução nem CDN; Tailwind compilado e versionado): escopo, perguntas, plano com aprovação, execução com cada ferramenta visível e validação aparecem em sequência, com status e contadores de tempo e tokens ao vivo, e a pasta de trabalho é escolhida no próprio campo de mensagem. A camada always-on (inbox durável, timers/agendamentos, memória em arquivos, aprovação como chamada adiada e avisos quietos) funciona com SQLite por padrão (sem Docker) ou PostgreSQL. Como rodar com Ollama/LM Studio, no Windows, a missão de exemplo, as regras de design e os limites da fronteira
