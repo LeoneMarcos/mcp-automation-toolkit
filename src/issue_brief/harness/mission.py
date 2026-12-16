@@ -232,6 +232,7 @@ class Harness:
         self.live: dict[str, Meter] = {}
         self.activity: dict[str, Activity] = {}
         self.tasks: list[asyncio.Task[None]] = []
+        self.standby: asyncio.Task[None] | None = None  # waits for the lease, see standby_loop
         self.owner = secrets.token_hex(8)
         self.has_lease = False
 
@@ -240,18 +241,21 @@ class Harness:
     async def running(self):  # type: ignore[no-untyped-def]
         """Start the always-on pieces. Only the process holding the lease runs them."""
         await self.state.init()
-        self.has_lease = await self.state.acquire_lease(self.owner, self.settings.lease_ttl)
-        if self.has_lease:
-            await self.state.recover()
-            await self.recover_missions()
-            self.refresh_index()
-            loops = (self.work(), self.schedule_loop(), self.dispatch_loop(), self.lease_loop())
-            self.tasks = [asyncio.create_task(loop) for loop in loops]
+        if await self.state.acquire_lease(self.owner, self.settings.lease_ttl):
+            await self.start_worker()
         else:
-            log.warning("Another process holds the worker lease; this one only accepts events.")
+            log.warning(
+                "Another process holds the worker lease; this one accepts events now and takes "
+                "over when the lease expires."
+            )
+            self.standby = asyncio.create_task(self.standby_loop())
         try:
             yield self
         finally:
+            if self.standby is not None:
+                self.standby.cancel()
+                await asyncio.gather(self.standby, return_exceptions=True)
+                self.standby = None
             for task in self.tasks:
                 task.cancel()
             await asyncio.gather(*self.tasks, return_exceptions=True)
@@ -259,6 +263,25 @@ class Harness:
             if self.has_lease:
                 await self.state.release_lease(self.owner)
             await self.state.close()
+
+    async def start_worker(self) -> None:
+        """Run the always-on pieces. Called once the lease is ours, at start or after a takeover."""
+        self.has_lease = True
+        await self.state.recover()
+        await self.recover_missions()
+        self.refresh_index()
+        loops = (self.work(), self.schedule_loop(), self.dispatch_loop(), self.lease_loop())
+        self.tasks = [asyncio.create_task(loop) for loop in loops]
+
+    async def standby_loop(self) -> None:
+        """A process that started while another held the lease keeps trying: a worker that died
+        without releasing it leaves the lease to expire, and the queue must not wait forever."""
+        while True:
+            await asyncio.sleep(self.settings.lease_ttl / 3)
+            if await self.state.acquire_lease(self.owner, self.settings.lease_ttl):
+                log.info("The worker lease expired; this process is now the worker.")
+                await self.start_worker()
+                return
 
     async def recover_missions(self) -> None:
         """After a restart. Scoping and planning re-run from their re-delivered events. A run that

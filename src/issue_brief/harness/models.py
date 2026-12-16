@@ -177,6 +177,18 @@ class TaskDraft(StrictModel):
 CriterionKind = Literal[
     "file_exists", "file_contains", "report_valid", "command_succeeds", "judged"
 ]
+FILE_KINDS = frozenset({"file_exists", "file_contains", "report_valid"})
+_FILE_NAME = re.compile(r"^[\w/\\-][\w./\\-]*\.[A-Za-z0-9]{1,5}$")
+
+
+def _file_name(description: str) -> str:
+    """The first word of a description that looks like a file name (`index.html`,
+    `css/style.css`), or "" when none does."""
+    for word in description.split():
+        word = word.strip("`'\".,;:()[]")
+        if _FILE_NAME.match(word):
+            return word
+    return ""
 
 
 class CriterionDraft(StrictModel):
@@ -192,6 +204,11 @@ class CriterionDraft(StrictModel):
         if not isinstance(data, dict):
             return data
         data = _known(cls, data, {"type": "kind", "file": "path", "contains": "text"})
+        if data.get("kind") in FILE_KINDS and not _text(data.get("path")):
+            # A small model often names the file only in the description: `index.html`.
+            name = _file_name(_text(data.get("description")))
+            if name:
+                data["path"] = name
         if not _text(data.get("description")):
             what = _text(data.get("path")) or _text(data.get("command")) or _text(data.get("text"))
             if what:
