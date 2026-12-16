@@ -46,7 +46,7 @@ def game_plan(goal: str = "Um jogo de sobrevivência jogável com gamepad") -> P
         {
             "goal": goal,
             "tasks": [{"title": "Construir", "objective": "index.html"}],
-            "criteria": [
+            "extra_criteria": [
                 {"kind": "file_exists", "path": "index.html", "description": "Página"},
                 {"kind": "judged", "description": JUDGED if "gamepad" in goal else goal},
             ],

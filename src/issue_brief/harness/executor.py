@@ -16,6 +16,7 @@ from .models import (
     Task,
     ValidationResult,
 )
+from .repeats import STOP_AT, WARN_AT, RepeatGuard, warning
 from .selftest import SelfTest, parse_report
 from .skills import catalogue
 from .tools import Toolbox
@@ -23,6 +24,7 @@ from .tools import Toolbox
 Emit = Callable[[str, dict[str, object]], None]
 MAX_PARALLEL_CALLS = 8
 NOTE_CHARS = 500
+REPEATING = "\0repeating"  # converse's sentinel: the task was cut short by the repeat guard
 CLOSING = (
     "After completing the work, use your last reply (without tools) to report on the entire "
     "mission in its original language. Return JSON with three plain text fields: "
@@ -108,8 +110,8 @@ def task_prompt(plan: Plan, task: Task, files: list[str], notes: list[str]) -> s
         f"Task {task.id} of {len(plan.tasks)}: {task.title}",
         f"Objective: {task.objective}",
         *([f"Why it matters: {task.why}"] if task.why else []),
-        "Done when:",
-        *[f"- {item}" for item in task.done_when],
+        *(["Done when:", *[f"- {item}" for item in task.done_when]] if task.done_when else []),
+        "Follow the mission text exactly; do not add or reinterpret requirements.",
     ]
     if plan.entry_point:
         lines.append(entry_instruction(plan))
@@ -233,8 +235,10 @@ async def converse(
     effort: Effort,
     emit: Emit,
     cancelled: Callable[[], bool],
+    guard: RepeatGuard | None = None,
 ) -> str | None:
-    """Run the model with tools until it replies without one; None if the person stopped it."""
+    """Run the model with tools until it replies without one; None if the person stopped it,
+    REPEATING if it kept writing the same file with the same content."""
     while True:  # no round cap: it ends when the model stops calling tools, or the user stops
         if cancelled():
             return None
@@ -251,6 +255,14 @@ async def converse(
                 return None
             result = await toolbox.call(call)
             meter.tool_calls += 1
+            if guard is not None and call.name == "write_file" and result.ok:
+                path, body = str(call.arguments.get("path", "")), call.arguments.get("content")
+                times = guard.note_write(path, body) if isinstance(body, str) else 0
+                if times >= STOP_AT:
+                    emit("repeat_stop", {"path": path, "times": times})
+                    return REPEATING
+                if times >= WARN_AT:
+                    result.text += "\n\n" + warning(path, times)
             emit(
                 "tool",
                 {
@@ -286,9 +298,16 @@ async def run_task(
         ChatMessage(role="system", content=system),
         ChatMessage(role="user", content=prompt),
     ]
-    text = await converse(llm, toolbox, plan, messages, meter, effort, emit, cancelled)
+    text = await converse(
+        llm, toolbox, plan, messages, meter, effort, emit, cancelled, RepeatGuard()
+    )
     if text is None:
         return TaskOutcome("cancelled", stopped="cancelled")
+    if text == REPEATING:
+        return TaskOutcome(
+            "Stopped: the same file was written again and again without changes.",
+            stopped="repetition",
+        )
     delivery = parse_delivery(text)
     note = delivery.built if delivery else text
     return TaskOutcome(note[:NOTE_CHARS] or "done", report=text[:6000])

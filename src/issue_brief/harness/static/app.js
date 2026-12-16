@@ -479,7 +479,7 @@ function planCard(m, thought) {
     h("div", { class: "space-y-2 rounded-lg bg-muted/60 px-3.5 py-3" },
       h("p", { class: "text-[13px] font-medium", text: T("Completion criteria") }),
       h("ul", { class: "space-y-1" }, p.criteria.map((c) => h("li", { class: "flex gap-2 text-sm" }, icon("check", "mt-[3px] size-3.5 text-muted-foreground"),
-        h("span", { class: "min-w-0" }, c.description, (c.path || c.command) ? h("span", { class: "ml-1.5 font-mono text-[12px] break-all text-muted-foreground", text: c.path || c.command }) : null))))),
+        h("span", { class: "min-w-0" }, criterionText(c.description), (c.path || c.command) ? h("span", { class: "ml-1.5 font-mono text-[12px] break-all text-muted-foreground", text: c.path || c.command }) : null))))),
     h("p", { class: "text-[12px] text-muted-foreground", text: T("Speed ") + (e.basis === "measured" ? T("measured on this machine") : T("default")) + ": " + e.tokens_per_second + " tokens/s. " +
       T("No usage limits: the mission runs until every criterion passes or you stop it.") }));
   card.append(body);

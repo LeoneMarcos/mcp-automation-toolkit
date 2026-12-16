@@ -422,8 +422,12 @@ const messages = [
   [/^Interrompida/, "Interrupted by a harness restart."],
   [/^Alguns critérios/, "Some criteria still failed after corrections."],
 ];
+// The harness words its own file checks in English ("index.html was created").
+function criterionText(text) {
+  return locale === "en" ? text : text.replace(/ was created$/, " foi criado");
+}
 function stopReason(value) {
-  return locale === "en" ? value : value.replace(/^cancelled$/, "cancelada");
+  return locale === "en" ? value : value.replace(/^cancelled$/, "cancelada").replace(/^repetition$/, "repetição");
 }
 function serverMessage(text) {
   for (const [pattern, english] of messages) {

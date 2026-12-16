@@ -166,7 +166,6 @@ class OfflineLLM:
                         "objective": "Read the open issues so recommendations rest on their text.",
                         "why": "Evidence must come from issues that were actually read.",
                         "subtasks": ["List open issues", "Read each candidate"],
-                        "done_when": ["Every candidate issue body has been read"],
                         "expected_tool_calls": 6,
                     },
                     {
@@ -174,7 +173,6 @@ class OfflineLLM:
                         "objective": "Save up to three recommendations in report.json.",
                         "why": "The report is the checkable deliverable.",
                         "subtasks": ["Rank by impact", "Quote evidence"],
-                        "done_when": ["report.json exists with cited evidence"],
                         "expected_tool_calls": 8,
                     },
                     {
@@ -182,11 +180,10 @@ class OfflineLLM:
                         "objective": "Summarise report.json for a human in brief.md.",
                         "why": "People read the brief, not the JSON.",
                         "subtasks": [],
-                        "done_when": ["brief.md lists every recommendation"],
                         "expected_tool_calls": 2,
                     },
                 ],
-                "criteria": [
+                "extra_criteria": [
                     {
                         "kind": "report_valid",
                         "description": "report.json has cited, verifiable recommendations",

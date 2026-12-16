@@ -131,6 +131,11 @@ class Workspace:
         if target == self.root or target.is_dir():
             raise WorkspaceError("That path is a directory.")
         new = not target.exists()
+        if not new and target.is_file() and target.read_bytes() == data:
+            return (
+                f"unchanged: {rel} already has exactly this content ({len(data)} bytes). "
+                "Do not write it again; go on to the next step."
+            )
         existing = 0 if new else target.stat().st_size
         if self.size() - existing + len(data) > MAX_WORKSPACE_BYTES:
             raise WorkspaceError("Workspace size limit reached.")
