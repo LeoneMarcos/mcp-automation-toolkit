@@ -22,6 +22,7 @@ from .models import (
     ReportValid,
     ScopeAssessment,
     Task,
+    file_name,
 )
 from .skills import catalogue, load_skills
 from .tools import GENERAL
@@ -102,6 +103,19 @@ def criterion_from(draft: CriterionDraft, number: int, allowed: frozenset[str]) 
     return Judged(id=cid, description=text, path=draft.path)
 
 
+def requested_files(mission: Mission) -> list[str]:
+    """File names the person wrote in the request or in their answers, in order, once each.
+    These are the only checks the harness invents: the person's own words, not a paraphrase."""
+    texts = [mission.text, *(e.answer for e in mission.exchanges)]
+    names: list[str] = []
+    for text in texts:
+        for word in text.split():
+            name = file_name(word)
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
 def build_plan(
     draft: PlanDraft,
     mission: Mission,
@@ -111,7 +125,20 @@ def build_plan(
 ) -> Plan:
     allowed = frozenset(settings.allowed_commands)
     tasks = [Task(id=i, **t.model_dump()) for i, t in enumerate(draft.tasks, start=1)]
-    criteria = [criterion_from(c, i, allowed) for i, c in enumerate(draft.criteria, start=1)]
+    criteria: list[Criterion] = []
+    for name in requested_files(mission):
+        try:
+            criteria.append(
+                FileExists(
+                    id=f"c{len(criteria) + 1}",
+                    description=f"{name} was created",
+                    path=safe_relative(name),
+                )
+            )
+        except WorkspaceError:
+            continue  # an unsafe path the person typed is not something to demand
+    for extra in draft.extra_criteria:
+        criteria.append(criterion_from(extra, len(criteria) + 1, allowed))
     entry = entry_contract(draft.entry_point, criteria)
     base = (
         EXECUTOR_OVERHEAD_TOKENS

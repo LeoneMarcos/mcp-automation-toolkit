@@ -24,7 +24,7 @@ def prototype() -> PlanDraft:
         {
             "goal": "Build a game prototype",
             "tasks": [{"title": "Implement the game loop"}],
-            "criteria": [
+            "extra_criteria": [
                 {
                     "kind": "file_exists",
                     "path": "game_prototype_executable",

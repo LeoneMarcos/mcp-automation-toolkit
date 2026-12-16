@@ -6,6 +6,7 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from ..domain import Issue, StrictModel
 from .config import Backend, Effort
@@ -137,7 +138,6 @@ class TaskDraft(StrictModel):
     objective: Annotated[str, Field(min_length=1, max_length=500)]
     why: str = Field(default="", max_length=300)
     subtasks: list[Line] = Field(default_factory=list, max_length=8)
-    done_when: list[Line] = Field(min_length=1, max_length=4)
     expected_tool_calls: Annotated[int, Field(ge=0, le=60, strict=True)]
 
     @model_validator(mode="before")
@@ -155,8 +155,6 @@ class TaskDraft(StrictModel):
                 "reason": "why",
                 "rationale": "why",
                 "steps": "subtasks",
-                "acceptance_criteria": "done_when",
-                "done": "done_when",
                 "tool_calls": "expected_tool_calls",
             },
         )
@@ -168,8 +166,6 @@ class TaskDraft(StrictModel):
         data["title"], data["objective"] = title[:120], objective[:500]
         data["why"] = _text(data.get("why"))[:300]
         data["subtasks"] = _lines(data.get("subtasks"), 8, 300)
-        done_when = _lines(data.get("done_when"), 4, 300)
-        data["done_when"] = done_when or ([objective[:300]] if objective else [])
         data["expected_tool_calls"] = _count(data.get("expected_tool_calls"), 4, 0, 60)
         return data
 
@@ -181,14 +177,30 @@ FILE_KINDS = frozenset({"file_exists", "file_contains", "report_valid"})
 _FILE_NAME = re.compile(r"^[\w/\\-][\w./\\-]*\.[A-Za-z0-9]{1,5}$")
 
 
-def _file_name(description: str) -> str:
-    """The first word of a description that looks like a file name (`index.html`,
-    `css/style.css`), or "" when none does."""
-    for word in description.split():
-        word = word.strip("`'\".,;:()[]")
-        if _FILE_NAME.match(word):
-            return word
+FILE_EXTENSIONS = frozenset(
+    "html htm css js mjs ts tsx jsx py json md txt csv svg png jpg jpeg gif webp ico xml yaml yml "
+    "toml sh bat cmd ps1 gd tscn cs java kt rs go c cpp h sql pdf".split()
+)
+
+
+# Library names that look like files ("Node.js") but are not something to create.
+LIBRARY_NAMES = frozenset(
+    "node vue react three p5 next nuxt express d3 chart phaser alpine deno".split()
+)
+
+
+def file_name(word: str) -> str:
+    """`word` when it looks like a file the person named (`index.html`, `css/style.css`)."""
+    word = word.strip("`'\".,;:()[]")
+    stem, _, extension = word.rpartition(".")
+    if _FILE_NAME.match(word) and extension.lower() in FILE_EXTENSIONS:
+        return "" if stem.lower() in LIBRARY_NAMES else word
     return ""
+
+
+def _file_name(description: str) -> str:
+    """The first word of a description that looks like a file name, or "" when none does."""
+    return next((name for name in map(file_name, description.split()) if name), "")
 
 
 class CriterionDraft(StrictModel):
@@ -220,24 +232,17 @@ class PlanDraft(StrictModel):
     entry_point: str = Field(default="", max_length=200)
     goal: Annotated[str, Field(min_length=1, max_length=400)]
     tasks: list[TaskDraft] = Field(min_length=1, max_length=12)
-    criteria: list[CriterionDraft] = Field(min_length=1, max_length=10)
+    # Never asked of the model (a small model paraphrases a requirement into a contradiction, and
+    # the paraphrase then becomes law). The harness derives the checks from the request itself;
+    # this hidden field only lets the offline plan and tests add exact ones.
+    extra_criteria: SkipJsonSchema[list[CriterionDraft]] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
     def lenient(cls, data: object) -> object:
         if not isinstance(data, dict):
             return data
-        data = _known(
-            cls,
-            data,
-            {
-                "objective": "goal",
-                "summary": "goal",
-                "steps": "tasks",
-                "completion_criteria": "criteria",
-                "acceptance_criteria": "criteria",
-            },
-        )
+        data = _known(cls, data, {"objective": "goal", "summary": "goal", "steps": "tasks"})
         tasks = data.get("tasks")
         if not _text(data.get("goal")) and isinstance(tasks, list) and tasks:
             first = tasks[0] if isinstance(tasks[0], dict) else {}
@@ -246,9 +251,6 @@ class PlanDraft(StrictModel):
                 data["goal"] = seed[:400]
         if isinstance(tasks, list):
             data["tasks"] = tasks[:12]
-        criteria = data.get("criteria")
-        if isinstance(criteria, list):
-            data["criteria"] = criteria[:10]
         return data
 
 
@@ -258,7 +260,7 @@ class Task(StrictModel):
     objective: str
     why: str
     subtasks: list[str]
-    done_when: list[str]
+    done_when: list[str] = Field(default_factory=list)  # legacy plans only
     expected_tool_calls: int
 
 
