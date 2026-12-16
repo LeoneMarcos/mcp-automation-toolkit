@@ -460,7 +460,7 @@ function checkDetail(r) {
   if (locale === "en") return d;
   if (d.startsWith("could not be judged:")) return "Não foi possível avaliar este critério.";
   if (d === "the judge gave no verdict") return "O modelo não deu um parecer.";
-  if (r.kind === "judged") return d;
+  if (r.kind === "judged") return d === "Not tested automatically." ? "Não testado automaticamente." : d;
   if (d === "found") return "Encontrado";
   if (d.includes(" was not created")) return d.replace(/ was not created$/, " não foi criado");
   if (d.includes(" does not contain ")) return d.replace(" does not contain ", " não contém ");

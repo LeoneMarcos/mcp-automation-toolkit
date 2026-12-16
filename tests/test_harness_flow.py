@@ -17,7 +17,7 @@ LONG = "Triage the open issues in the backlog and brief me on the most urgent on
 
 
 def settings(tmp_path: Path, **changes: object) -> Settings:
-    base = Settings(home=tmp_path / "home", issues=EXAMPLE)
+    base = Settings(home=tmp_path / "home", issues=EXAMPLE, self_test=True)
     return Settings(**{**base.__dict__, **changes})  # type: ignore[arg-type]
 
 

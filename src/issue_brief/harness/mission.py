@@ -63,7 +63,7 @@ from .models import (
 from .outbox import FINAL, Dispatcher, Policy
 from .planner import assess_scope, exchanges_from, make_plan
 from .prefs import Preferences
-from .selftest import SelfTest, result_row, self_test_prompt, wants_gamepad
+from .selftest import SelfTest, not_tested, result_row, self_test_prompt, wants_gamepad
 from .store import (
     FileMissionStore,
     LogEvent,
@@ -987,7 +987,7 @@ class Harness:
                     Client(server_parameters(settings.issues))
                 )
                 await toolbox.attach(session)
-            system = system_prompt(mission, plan, self.memory.context())
+            system = system_prompt(mission, plan, self.memory.context(), self.settings.self_test)
             notes = mission.task_notes  # restored from disk when this run continues an earlier one
             outcome = TaskOutcome("")
             mismatch: dict[str, object] = {}
@@ -1046,7 +1046,10 @@ class Harness:
                     await capture(workspace, memory, verdict, plan.entry_point)
                     if mission.id in self.cancel_flags:
                         raise Cancelled
-                    if verdict.passed:
+                    if verdict.passed and not self.settings.self_test:
+                        # Nothing past the gates: judged criteria are listed, not pretended-checked.
+                        verdict.results.extend(not_tested(plan))
+                    elif verdict.passed:
                         # The gates passed: the executor now tests its own work and decides.
                         record = await self.self_test(
                             mission, plan, llm, toolbox, workspace, system, meter, emit, cancelled
