@@ -50,6 +50,9 @@ class Settings:
     issues: Path | None = None
     allowed_commands: tuple[str, ...] = tuple(DEFAULT_COMMANDS.split(","))
     command_timeout: int = 60
+    # The executor testing its own page with browser tools. Off by default: small models lose the
+    # thread. The gates (files, syntax, console errors, first screen) always run.
+    self_test: bool = False
     max_clarification_rounds: int = 2
     # Phase 2: durable state and the always-on pieces.
     state_backend: StateBackend = "sqlite"
@@ -109,4 +112,6 @@ class Settings:
             issues=issues if issues.is_file() else None,
             allowed_commands=tuple(c.strip().lower() for c in commands.split(",") if c.strip()),
             command_timeout=_int(env, "HARNESS_COMMAND_TIMEOUT", 60),
+            self_test=env.get("HARNESS_SELF_TEST", "").strip().lower()
+            in {"1", "true", "yes", "on"},
         )

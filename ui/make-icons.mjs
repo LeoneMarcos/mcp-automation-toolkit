@@ -18,6 +18,7 @@ const NAMES = [
   "coins",
   "copy",
   "cpu",
+  "external-link",
   "file-text",
   "folder",
   "folder-open",

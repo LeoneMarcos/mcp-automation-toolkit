@@ -68,7 +68,7 @@ def entry_instruction(plan: Plan) -> str:
     )
 
 
-def system_prompt(mission: Mission, plan: Plan, context: str = "") -> str:
+def system_prompt(mission: Mission, plan: Plan, context: str = "", self_test: bool = True) -> str:
     criteria = "\n".join(
         f"- [{c.id}] {c.description} | {c.model_dump_json(exclude={'description', 'id'})}"
         for c in plan.criteria
@@ -84,11 +84,17 @@ def system_prompt(mission: Mission, plan: Plan, context: str = "") -> str:
         "path, so use relative paths. Files persist from task to task and are how work carries "
         "over. Tasks come one at a time. When a task is done, reply without calling a tool.\n\n"
         "When all tasks are finished, the harness runs the mechanical checks (the files and "
-        "commands below, syntax, and whether a web page loads without console errors). Then "
-        "you test the work yourself with the harness's tools (a browser with screenshots, "
-        "clicks, keys and a virtual gamepad, the console and the DOM) and decide whether it "
-        "works; nobody grades it from outside. The judged criteria are your checklist for that "
-        f"test. Completion criteria:\n{criteria}\n\n"
+        "commands below, syntax, and whether a web page loads without console errors). "
+        + (
+            "Then you test the work yourself with the harness's tools (a browser with "
+            "screenshots, clicks, keys and a virtual gamepad, the console and the DOM) and "
+            "decide whether it works; nobody grades it from outside. The judged criteria are "
+            "your checklist for that test. "
+            if self_test
+            else "Nothing else is run after that, so read your own code carefully before you "
+            "finish. The judged criteria are your checklist for that review. "
+        )
+        + f"Completion criteria:\n{criteria}\n\n"
         f"Skills you can read with load_skill:\n{catalogue()}\n\n"
         f"Time and tokens are real and shown after every tool result. The plan estimated "
         f"{est.seconds}s and {est.tokens:,} tokens; those are a forecast, not a limit. Nothing "

@@ -37,7 +37,8 @@ RESOURCES = {
 # Even if opened outside the iframe, untrusted HTML has an opaque origin and no API access.
 POLICY = (
     "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' {root}; "
-    "style-src 'unsafe-inline' {root}; img-src data: {root}; font-src data: {root}; "
+    "style-src 'unsafe-inline' {root} https:; img-src data: {root} https:; "
+    "font-src data: {root} https:; "
     "media-src data: {root}; connect-src {root}; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 )
@@ -63,6 +64,26 @@ def artifact(workspace: Workspace, name: str) -> tuple[bytes, str]:
     if len(data) > limit:
         raise WorkspaceError("File too large.")
     return data, mime
+
+
+WEB_PAGE = frozenset({".html", ".htm"})
+
+
+def open_file(path: Path) -> None:
+    """Open a web page of the workspace in the default browser, straight from disk (no server).
+    Only .html/.htm, so this can never launch a program."""
+    if (
+        not path.is_absolute()
+        or path.suffix.lower() not in WEB_PAGE
+        or not path.is_file()
+        or path.resolve() != path
+    ):
+        raise OSError("Unavailable page.")
+    if sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined]
+    else:
+        command = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.run([command, str(path)], check=True, timeout=8, capture_output=True)
 
 
 def open_folder(folder: Path) -> None:

@@ -26,7 +26,14 @@ from pydantic import ValidationError
 
 from .artifacts import HTML, PNG, POLICY, snapshot
 from .llm import extract_json
-from .models import CriterionResult, SelfTestRecord, SessionStep, VerificationReport
+from .models import (
+    CriterionResult,
+    Judged,
+    Plan,
+    SelfTestRecord,
+    SessionStep,
+    VerificationReport,
+)
 from .workspace import Workspace, WorkspaceError
 
 log = logging.getLogger(__name__)
@@ -581,3 +588,20 @@ def result_row(record: SelfTestRecord, unavailable: str = "") -> CriterionResult
         passed=report.works,
         detail=detail,
     )
+
+
+def not_tested(plan: Plan) -> list[CriterionResult]:
+    """With the self-test off, a judged criterion is listed as not tested, never as passed by a
+    check that did not happen. It does not block the mission."""
+    return [
+        CriterionResult(
+            id=c.id,
+            kind="judged",
+            description=c.description,
+            passed=True,
+            detail="Not tested automatically.",
+            unverified=True,
+        )
+        for c in plan.criteria
+        if isinstance(c, Judged)
+    ]

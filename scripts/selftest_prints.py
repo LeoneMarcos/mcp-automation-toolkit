@@ -57,7 +57,7 @@ def main() -> None:
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "prints"
     out.mkdir(parents=True, exist_ok=True)
     home = Path(tempfile.mkdtemp(prefix="harness-prints-"))
-    harness = Harness(Settings(home=home, issues=ROOT / "examples" / "issues.json"))
+    harness = Harness(Settings(home=home, issues=ROOT / "examples" / "issues.json", self_test=True))
     port = free_port()
     server = uvicorn.Server(
         uvicorn.Config(create_harness_app(harness, TOKEN), port=port, log_level="warning")

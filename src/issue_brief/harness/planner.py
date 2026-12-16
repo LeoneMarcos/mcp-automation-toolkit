@@ -29,6 +29,14 @@ from .workspace import WorkspaceError, parse_command, path_arguments, safe_relat
 
 EXECUTOR_OVERHEAD_TOKENS = 700  # system prompt, tool schemas and skill catalogue
 
+# Fields each kind of check cannot do without.
+REQUIRED = {
+    "file_exists": ("path",),
+    "file_contains": ("path", "text"),
+    "report_valid": ("path",),
+    "command_succeeds": ("command",),
+}
+
 
 class Scoped(StrictModel):
     assessment: ScopeAssessment
@@ -67,31 +75,30 @@ async def assess_scope(
 
 def criterion_from(draft: CriterionDraft, number: int, allowed: frozenset[str]) -> Criterion:
     cid, text = f"c{number}", draft.description
+    if any(not getattr(draft, field).strip() for field in REQUIRED.get(draft.kind, ())):
+        # A small model often describes a check well and forgets one of its keys. Keep it as a
+        # judged item, which the executor tests by itself, instead of rejecting the whole plan.
+        return Judged(id=cid, description=text, path=draft.path)
 
-    def need(value: str, label: str) -> str:
-        if not value.strip():
-            raise ValueError(f"Criterion {draft.description!r} ({draft.kind}) needs '{label}'.")
-        return value
+    def safe(path: str) -> str:
+        try:
+            return safe_relative(path)
+        except WorkspaceError as error:  # a plan error to send back to the model, not a crash
+            raise ValueError(f"Criterion {draft.description!r}: {error}") from None
 
     if draft.kind == "file_exists":
-        return FileExists(id=cid, description=text, path=safe_relative(need(draft.path, "path")))
+        return FileExists(id=cid, description=text, path=safe(draft.path))
     if draft.kind == "file_contains":
-        return FileContains(
-            id=cid,
-            description=text,
-            path=safe_relative(need(draft.path, "path")),
-            text=need(draft.text, "text"),
-        )
+        return FileContains(id=cid, description=text, path=safe(draft.path), text=draft.text)
     if draft.kind == "report_valid":
-        return ReportValid(id=cid, description=text, path=safe_relative(need(draft.path, "path")))
+        return ReportValid(id=cid, description=text, path=safe(draft.path))
     if draft.kind == "command_succeeds":
-        command = need(draft.command, "command")
         try:
-            for part in path_arguments(parse_command(command, allowed)):
+            for part in path_arguments(parse_command(draft.command, allowed)):
                 safe_relative(part)
         except WorkspaceError as error:
             raise ValueError(f"Criterion {draft.description!r}: {error}") from None
-        return CommandSucceeds(id=cid, description=text, command=command)
+        return CommandSucceeds(id=cid, description=text, command=draft.command)
     return Judged(id=cid, description=text, path=draft.path)
 
 

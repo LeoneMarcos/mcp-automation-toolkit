@@ -9,12 +9,66 @@ Commands: open, screenshot, click, keys, type, gamepad_connect, gamepad, wait, c
 """
 
 import base64
+import ipaddress
 import json
 import re
+import socket
 import sys
 from importlib import import_module
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
+
+EXTERNAL_KINDS = {"image", "font", "stylesheet"}
+PRIVATE_SUFFIXES = (".local", ".localhost", ".internal")
+
+
+def public_host(host: str) -> bool:
+    """True only when every address the name resolves to is public. A name that points at a
+    private, loopback or link-local address (an intranet service) is not a place to fetch from."""
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        return bool(infos) and all(
+            ipaddress.ip_address(str(info[4][0]).split("%")[0]).is_global for info in infos
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def allow_external(url: str, method: str, kind: str) -> bool:
+    """Images, fonts and CSS from a public https host are fetched for real; nothing else leaves.
+    (Same rule in render.py and browser_session.py: these scripts run isolated and cannot share
+    a module.)"""
+    if method != "GET" or kind not in EXTERNAL_KINDS:
+        return False
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme != "https"
+        or not host
+        or host == "localhost"
+        or host.endswith(PRIVATE_SUFFIXES)
+    ):
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return public_host(host)
+    return False
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme != "https"
+        or not host
+        or host == "localhost"
+        or host.endswith(PRIVATE_SUFFIXES)
+    ):
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return False
+
 
 PIXEL_DELTA = 32  # a pixel changed above this per-channel difference (antialiasing stays below)
 BUTTONS = {
@@ -172,7 +226,13 @@ class Session:
     def serve(self, route: Any) -> None:
         request = route.request
         path = unquote(urlsplit(request.url).path[1:])
-        if not request.url.startswith(self.root) or request.method != "GET":
+        if not request.url.startswith(self.root):
+            if allow_external(request.url, request.method, request.resource_type):
+                route.continue_()
+            else:
+                route.abort()
+            return
+        if request.method != "GET":
             route.abort()
             return
         if path not in self.files:
@@ -203,7 +263,7 @@ class Session:
         self.errors, self.last = [], ""
         page = self.browser.new_page(
             viewport={"width": 1280, "height": 720},
-            offline=True,
+            offline=False,
             service_workers="block",
             accept_downloads=False,
         )

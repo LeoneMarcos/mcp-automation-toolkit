@@ -107,6 +107,7 @@ const PT = {
   "Stop the server with Ctrl+C.": "Encerre o servidor com Ctrl+C.",
   "Choose a file below or open the mission folder.": "Selecione um arquivo abaixo ou abra a pasta da missão.",
   "Open folder": "Abrir pasta",
+  "Open page": "Abrir página",
   "New mission in another folder": "Nova missão em outra pasta",
   "View source": "Ver código",
   "Expand": "Ampliar",
@@ -222,6 +223,7 @@ const PT = {
   "Answer the questions in the card above.": "As respostas vão no cartão de perguntas, acima.",
   "You can stop anytime. Files already created stay in the mission folder.": "Pode parar quando quiser: o que já foi feito fica na pasta da missão.",
   "Model reasoning": "Raciocínio do modelo",
+  "Reasoning": "Raciocínio",
   "I understand the mission.": "Entendi a missão.",
   "Assumptions": "Vou assumir:",
   "I need a few details before planning.": "Antes de planejar, preciso de umas respostas.",
@@ -459,7 +461,7 @@ function checkDetail(r) {
   if (locale === "en") return d;
   if (d.startsWith("could not be judged:")) return "Não foi possível avaliar este critério.";
   if (d === "the judge gave no verdict") return "O modelo não deu um parecer.";
-  if (r.kind === "judged") return d;
+  if (r.kind === "judged") return d === "Not tested automatically." ? "Não testado automaticamente." : d;
   if (d === "found") return "Encontrado";
   if (d.includes(" was not created")) return d.replace(/ was not created$/, " não foi criado");
   if (d.includes(" does not contain ")) return d.replace(" does not contain ", " não contém ");

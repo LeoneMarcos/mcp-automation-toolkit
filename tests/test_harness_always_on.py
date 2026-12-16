@@ -133,6 +133,23 @@ def test_two_processes_share_one_inbox_but_only_one_works(tmp_path: Path) -> Non
     run(scenario)
 
 
+def test_a_process_waiting_for_the_lease_takes_over_when_it_expires(tmp_path: Path) -> None:
+    """A worker that died without releasing the lease must not leave the queue stuck forever."""
+
+    async def scenario() -> None:
+        dead = harness_for(tmp_path)
+        await dead.state.init()
+        assert await dead.state.acquire_lease("dead-worker", 3.0)  # never renewed, never released
+        async with harness_for(tmp_path).running() as b:
+            assert not b.has_lease and b.tasks == []
+            mission = await b.create(LONG, "offline", None, None)  # sits in the inbox for now
+            await until(lambda: b.has_lease, timeout=10)
+            await until(lambda: b.get(mission.id).phase == "awaiting_approval")
+        await dead.state.close()
+
+    run(scenario)
+
+
 # -- timers -------------------------------------------------------------------------------------
 _past = iter(range(10, 10_000))
 

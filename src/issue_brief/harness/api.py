@@ -6,8 +6,13 @@ import logging
 import os
 import re
 import secrets
+import socket
 import subprocess
+import sys
+import threading
 import time
+import webbrowser
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
@@ -22,7 +27,7 @@ from pydantic import Field
 
 from ..api import create_app, source_from_env
 from ..domain import StrictModel
-from .artifacts import HEADERS, POLICY, artifact, open_folder
+from .artifacts import HEADERS, POLICY, WEB_PAGE, artifact, open_file, open_folder
 from .config import Backend, Effort, Settings
 from .llm import BackendError, installed_models
 from .mission import Harness, Rejected
@@ -39,6 +44,10 @@ PAGE_POLICY = (
     "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
     "frame-src 'self'; frame-ancestors 'none'"
 )
+
+
+class OpenPage(StrictModel):
+    name: Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class NewMission(StrictModel):
@@ -135,6 +144,7 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
         "app.css": "text/css",
         "i18n.js": "text/javascript",
         "app.js": "text/javascript",
+        "think.js": "text/javascript",
         "theme.js": "text/javascript",
         "icons.svg": "image/svg+xml",
         "inter.woff2": "font/woff2",
@@ -342,6 +352,21 @@ def add_harness(app: FastAPI, harness: Harness, token: str) -> FastAPI:
             raise HTTPException(409, "Não foi possível abrir a pasta.") from None
         return {"status": "opened"}
 
+    @app.post("/harness/missions/{mid}/open-file", dependencies=write)
+    async def launch_page(mid: str, body: OpenPage) -> dict[str, str]:
+        try:
+            target = workspace_of(mid).resolve(body.name)
+            if target.suffix.lower() not in WEB_PAGE or not target.is_file():
+                raise HTTPException(404, "Esse arquivo não é uma página que dê para abrir.")
+            await asyncio.to_thread(open_file, target)
+        except Rejected as error:
+            raise guarded(error) from None
+        except WorkspaceError as error:
+            raise HTTPException(404, str(error)) from None
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(409, "Não foi possível abrir a página.") from None
+        return {"status": "opened"}
+
     def preview_key(mid: str) -> str:
         return hmac.digest(token.encode(), f"preview:{mission_id(mid)}".encode(), "sha256").hex()
 
@@ -441,6 +466,31 @@ def create_harness_app(harness: Harness, token: str, source: Path | None = None)
     return add_harness(app, harness, token)
 
 
+def open_when_ready(
+    host: str,
+    port: int,
+    opener: Callable[[str], object] = webbrowser.open,
+    tries: int = 60,
+    delay: float = 0.5,
+) -> threading.Thread:
+    """Open the UI in the default browser once the server accepts connections."""
+
+    def run() -> None:
+        for _ in range(tries):
+            try:
+                with socket.create_connection((host, port), timeout=1):
+                    break
+            except OSError:
+                time.sleep(delay)
+        else:
+            return
+        opener(f"http://{host}:{port}/")
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     load_dotenv(Path.cwd() / ".env")
@@ -450,6 +500,8 @@ def main() -> None:
     host = os.environ.get("ISSUE_BRIEF_HOST", "127.0.0.1")
     port = int(os.environ.get("ISSUE_BRIEF_PORT", "8000"))
     print(f"Harness UI: http://{host}:{port}/  (backend: {settings.backend}; stop with Ctrl+C)")
+    if "--open" in sys.argv[1:] or os.environ.get("HARNESS_OPEN_BROWSER") == "1":
+        open_when_ready(host, port)
     uvicorn.run(app, host=host, port=port)
 
 

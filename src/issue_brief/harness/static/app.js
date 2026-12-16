@@ -331,7 +331,7 @@ function thoughts(list, open) {
   const d = h("details", { class: "group/t" },
     h("summary", { class: "flex cursor-pointer list-none items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground" },
       icon("brain", "size-3.5"), h("span", { text: T("Model reasoning") }), icon("chevron-down", "size-3.5 transition-transform group-open/t:rotate-180")),
-    h("div", { class: "mt-2 space-y-2" }, list.map((t) => h("p", { class: "thinking", text: t }))));
+    h("div", { class: "mt-2 space-y-2" }, list.map((t) => h("div", { class: "think-done-body" }, thoughtBlocks(t)))));
   d.open = !!open;
   return d;
 }
@@ -568,7 +568,7 @@ function taskGroup(g, running) {
   if (g.strategy) body.append(
     h("p", { class: "text-sm font-medium", text: (g.repeated ? T("Strategy changed · ") : T("Strategy · ")) + strategyName(g.strategy) }),
     h("p", { class: "whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground", text: checkDetail({kind:g.check_kind, detail:g.evidence}) }));
-  for (const x of g.entries) body.append(x.type === "tool" ? toolRow(x.d) : x.type === "gaps" ? gapRow(x.gaps) : h("p", { class: "thinking", text: x.text }));
+  for (const x of g.entries) body.append(x.type === "tool" ? toolRow(x.d) : x.type === "gaps" ? gapRow(x.gaps) : thoughtDetails(x.text));
   if (running && !g.entries.length && !g.end) body.append(h("p", { class: "text-[13px] text-muted-foreground", text: T("Thinking through the first step…") }));
   if (g.end) {
     body.append(h("div", { class: "border-t pt-2 text-sm" + (stopped ? " text-destructive" : "") },
@@ -712,27 +712,20 @@ function finalCard(m) {
 
   const files = h("div", { class: "flex flex-wrap gap-1.5" }, h("span", { class: "text-[13px] text-muted-foreground", text: T("Loading files…") }));
   const preview = h("div");
-  loadFiles(m, files, preview, delivery);
-  const launch = h("button", { class: "btn btn-outline btn-sm", type: "button" },
+  const page = h("button", { class: "btn btn-sm", type: "button", hidden: true }, icon("external-link"), T("Open page"));
+  loadFiles(m, files, preview, delivery, page);
+  const launch = h("button", { class: "btn btn-outline btn-sm", type: "button", title: m.workspace },
     icon("folder-open"), T("Open folder"));
-  const launchError = h("p", { class: "error", role: "alert" });
   launch.onclick = async () => {
-    launch.disabled = true; launchError.textContent = "";
-    try { await api("/missions/" + m.id + "/open-folder", "POST"); }
-    catch (e) { launchError.textContent = e.message; }
-    finally { launch.disabled = false; }
-  };
-  const copy = h("button", { class: "btn btn-ghost btn-sm shrink-0", type: "button" }, icon("copy"), h("span", { text: T("Copy") }));
-  copy.onclick = async () => {
-    const label = copy.querySelector("span");
-    try { await navigator.clipboard.writeText(m.workspace); label.textContent = T("Copied"); } catch { label.textContent = T("Select and copy"); }
-    setTimeout(() => { label.textContent = T("Copy"); }, 1800);
+    launch.disabled = true;
+    try { await openMissionFolder(m); } finally { launch.disabled = false; }
   };
   body.append(
-    h("div", { class: "space-y-2" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Files") }), files, preview),
-    h("div", { class: "space-y-1.5" }, h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Mission folder") }),
-      h("code", { class: "path block", text: m.workspace }),
-      h("div", { class: "flex flex-wrap gap-1" }, launch, copy), launchError),
+    h("div", { class: "space-y-2" },
+      h("div", { class: "flex items-center justify-between gap-2" },
+        h("p", { class: "text-[13px] font-medium text-muted-foreground", text: T("Files") }),
+        h("div", { class: "flex flex-wrap items-center gap-1.5" }, page, launch)),
+      files, preview),
     h("p", { class: "text-[12px] text-muted-foreground", text: T("Model · ") + fmt(t.seconds) + T(" of work · ") + num(t.tokens) + " tokens · " + plural(t.calls || 0, T("call"), T("calls")) }));
   const again = h("button", { class: "btn btn-outline btn-sm", type: "button" }, icon("message-square-plus"), h("span", { text: T("New mission") }));
   again.onclick = () => newMission();
@@ -742,7 +735,7 @@ function finalCard(m) {
   card.append(body, h("div", { class: "chat-card-foot" }, again, elsewhere));
   return agent(card);
 }
-async function loadFiles(m, box, preview, delivery) {
+async function loadFiles(m, box, preview, delivery, page) {
   const mid = m.id;
   const scroller = $("scroller");
   try {
@@ -753,6 +746,7 @@ async function loadFiles(m, box, preview, delivery) {
     if (!list.length) { box.append(h("span", { class: "text-[13px] text-muted-foreground", text: T("This folder is empty.") })); return; }
     const displayable = list.filter(f => /\.(html?|png|jpe?g|webp|gif|avif)$/i.test(f));
     const first = webEntry(displayable, m.plan?.entry_point) || displayable[0];
+    if (page && first && /\.html?$/i.test(first)) { page.hidden = false; page.title = first; page.onclick = () => openPage(mid, first); }
     const key = first && m.approved_hash ? (await api("/missions/" + mid + "/preview-key")).key : null;
     if (key) previewFile(mid, key, first, preview);
     for (const f of list) {
@@ -762,6 +756,11 @@ async function loadFiles(m, box, preview, delivery) {
     }
     if (stick && box.isConnected) scroller.scrollTop = scroller.scrollHeight;
   } catch (e) { box.replaceChildren(h("span", { class: "text-[13px] text-muted-foreground", text: e.message })); }
+}
+// A web page of the mission, straight from disk in the default browser: no server to run.
+async function openPage(mid, name) {
+  try { await api("/missions/" + mid + "/open-file", "POST", { name }); }
+  catch (e) { toast(e.message); }
 }
 async function openFile(mid, name) {
   $("fileTitle").textContent = name; $("fileBody").textContent = T("Loading…"); $("fileDialog").showModal();
@@ -1036,37 +1035,33 @@ function previewFile(mid, key, name, host) {
       dialog.onclose = () => host.prepend(media);
       dialog.showModal();
     } });
+  const external = h("button", { class: "btn btn-ghost btn-sm", type: "button", title: T("Open page") + " · " + name,
+    onclick: () => openPage(mid, name) }, icon("external-link"), T("Open page"));
   host.replaceChildren(media, h("div", { class: "mt-2 flex items-center gap-1" },
     h("span", { class: "mr-auto truncate font-mono text-xs text-muted-foreground", text: name }),
-    html && source, expand));
+    html && external, html && source, expand));
 }
 
-// The mission folder is shown in every state, from the first moment to the last, so the work done
-// so far can always be inspected.
-function renderFolderBar(m) {
-  const bar = $("folderBar");
-  bar.hidden = !m || !m.workspace;
-  if (bar.hidden) return;
-  $("folderPath").textContent = m.workspace;
-  $("folderPath").title = T("Mission folder");
-  bar.dataset.id = m.id;
+// The mission folder is one button in the header, from the first moment to the last, so the work
+// done so far can always be inspected. The full path is only its tooltip.
+async function openMissionFolder(m) {
+  try { await api("/missions/" + m.id + "/open-folder", "POST"); }
+  catch (e) { toast(e.message); }
+}
+function renderFolderButton(m) {
+  const b = $("folderOpen");
+  b.hidden = !m || !m.workspace;
+  if (!b.hidden) b.title = T("Open folder") + " · " + m.workspace;
 }
 $("folderOpen").onclick = async () => {
   const m = S.mission; if (!m) return;
-  $("folderOpen").disabled = true; $("folderErr").textContent = "";
-  try { await api("/missions/" + m.id + "/open-folder", "POST"); }
-  catch (e) { $("folderErr").textContent = e.message; }
-  finally { $("folderOpen").disabled = false; }
-};
-$("folderCopy").onclick = async () => {
-  const m = S.mission, label = $("folderCopy").querySelector("span"); if (!m) return;
-  try { await navigator.clipboard.writeText(m.workspace); label.textContent = T("Copied"); } catch { label.textContent = T("Select and copy"); }
-  setTimeout(() => { label.textContent = T("Copy"); }, 1800);
+  $("folderOpen").disabled = true;
+  try { await openMissionFolder(m); } finally { $("folderOpen").disabled = false; }
 };
 
 function render() {
   const m = S.mission, thread = $("thread"), scroller = $("scroller");
-  renderFolderBar(m);
+  renderFolderButton(m);
   const stick = !thread.childElementCount || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
   renderOverview(m);
   $("welcome").hidden = !!m; thread.hidden = !m;
@@ -1087,9 +1082,7 @@ function render() {
 // ---- status line: running or stopped, what now, live time and tokens --------------------------
 function renderStatus() {
   const m = S.mission, st = $("status");
-  const preview = m?.activity?.thinking || "";
-  $("preview").hidden = !preview;
-  if ($("previewText").textContent !== preview) $("previewText").textContent = preview;
+  liveThinking(m?.activity?.thinking || "", m?.activity?.model_seconds);
   $("thinkingTime").hidden = true;
   st.hidden = !m; if (!m) return;
   const a = m.activity, sIcon = $("statusIcon");
@@ -1129,8 +1122,8 @@ function openMission(id) {
   clearTimeout(S.timer);
   S.mid = id; S.mission = null; S.events = []; S.after = 0; S.nodes.clear(); S.open = {}; S.revising = false;
   $("thread").replaceChildren();
-  $("preview").open = false;
-  $("overview").hidden = $("preview").hidden = $("status").hidden = $("folderBar").hidden = true;
+  $("overview").hidden = $("status").hidden = $("folderOpen").hidden = true;
+  liveThinking(null);
   $("send").disabled = true;
   history.replaceState(null, "", "?mission=" + encodeURIComponent(id));
   closeSide();
@@ -1164,7 +1157,7 @@ async function poll() {
     if (!S.mission) { newMission(); toast(e.message); return; }
   }
   const m = S.mission;
-  if (m && !TERMINAL.includes(m.phase)) S.timer = setTimeout(poll, m.activity || WORKING.includes(m.phase) ? 1000 : 3000);
+  if (m && !TERMINAL.includes(m.phase)) S.timer = setTimeout(poll, m.activity?.thinking ? 400 : m.activity || WORKING.includes(m.phase) ? 1000 : 3000);
 }
 
 const LIST_ICON = { paused: "circle-pause", done: "circle-check", failed: "circle-x", cancelled: "ban", clarifying: "circle-pause", awaiting_approval: "circle-pause" };

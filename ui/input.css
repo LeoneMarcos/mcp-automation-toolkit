@@ -13,6 +13,7 @@
 
 @source "../src/issue_brief/harness/static/index.html";
 @source "../src/issue_brief/harness/static/app.js";
+@source "../src/issue_brief/harness/static/think.js";
 
 @font-face {
   font-family: "Inter Variable";
@@ -305,9 +306,49 @@
     @apply flex items-baseline gap-2 font-mono text-[12.5px] leading-relaxed
       text-muted-foreground;
   }
-  .thinking {
-    @apply rounded-lg border-l-2 border-foreground/25 bg-muted/60 px-3 py-2 text-[13px]
-      leading-relaxed whitespace-pre-wrap text-muted-foreground italic;
+  /* The model's reasoning: a live card while it thinks, a quiet row once it is done. */
+  .think-card {
+    @apply overflow-hidden rounded-xl border bg-card shadow-xs;
+  }
+  .think-head {
+    @apply flex items-center gap-2 border-b bg-muted/40 px-3.5 py-2 text-[13px] font-medium;
+  }
+  .think-pulse {
+    @apply size-4 motion-safe:animate-pulse;
+  }
+  .think-body {
+    @apply max-h-56 space-y-2 overflow-y-auto px-3.5 py-3 text-[13.5px] leading-relaxed
+      text-muted-foreground outline-none;
+    mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+  }
+  .think-p {
+    @apply break-words whitespace-pre-wrap;
+  }
+  .think-title {
+    @apply font-medium text-foreground;
+  }
+  .think-list {
+    @apply list-disc space-y-1 pl-5;
+  }
+  .think-code {
+    @apply rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground;
+  }
+  .think-caret {
+    @apply ml-0.5 inline-block h-3.5 w-0.5 translate-y-0.5 rounded-full bg-foreground/70
+      motion-safe:animate-pulse;
+  }
+  details.think-done > summary {
+    @apply flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px]
+      font-medium text-muted-foreground hover:bg-accent hover:text-foreground;
+  }
+  details.think-done > summary::-webkit-details-marker {
+    display: none;
+  }
+  .think-done-body {
+    @apply space-y-2 border-l pl-3.5 text-[13px] leading-relaxed text-muted-foreground;
+  }
+  details.think-done[open] > .think-done-body {
+    @apply mt-1 ml-2.5;
   }
   .dots span {
     @apply inline-block size-1.5 rounded-full bg-muted-foreground motion-safe:animate-pulse;

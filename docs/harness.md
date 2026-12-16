@@ -24,6 +24,15 @@ uv run --locked issue-brief-harness
 # abra http://127.0.0.1:8000/
 ```
 
+No Windows dá para não usar o terminal: dê duplo clique em `scripts\iniciar-harness.cmd`. Ele sobe o
+harness (com o `.env` da pasta) e abre a tela no navegador; para ter um atalho na área de trabalho,
+clique com o botão direito no arquivo > Enviar para > Área de trabalho. O mesmo vale em qualquer
+sistema com `uv run --locked --extra visual issue-brief-harness --open` (ou `HARNESS_OPEN_BROWSER=1`).
+
+Para ver o que o modelo criou, use **Abrir página** (cartão de entrega ou barra da prévia): o arquivo
+`.html` abre no seu navegador direto do disco, sem servidor. Só `.html`/`.htm` da pasta da missão.
+Fora do iframe isolado da prévia, o JavaScript da página roda com a rede liberada do seu navegador.
+
 1. **Offline (sem modelo, para ver o fluxo):** é o padrão. Escreva "Brief me" para ver as
    perguntas clicáveis, ou uma frase longa para ir direto ao plano. O modo offline sempre planeja
    um brief das issues de `examples/issues.json`; serve para testes e evals, não mede qualidade de LLM.
