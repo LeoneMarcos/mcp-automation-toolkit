@@ -40,13 +40,33 @@ def test_an_explicit_path_is_never_replaced() -> None:
     assert draft.path == "site/index.html"
 
 
-def test_without_a_file_name_the_error_teaches_the_field() -> None:
-    draft = CriterionDraft.model_validate(
-        {"kind": "file_exists", "description": "A página principal existe"}
+@pytest.mark.parametrize(
+    "draft",
+    [
+        {"kind": "file_exists", "description": "A página principal existe"},
+        {"kind": "file_contains", "description": "O hero fala do produto", "path": "index.html"},
+        {"kind": "command_succeeds", "description": "Run a simple test that the game loads"},
+        {"kind": "report_valid", "description": "The report is valid"},
+    ],
+)
+def test_a_criterion_missing_a_key_becomes_a_judged_one_instead_of_failing_the_plan(
+    draft: dict[str, str],
+) -> None:
+    built = criterion_from(CriterionDraft.model_validate(draft), 1, ALLOWED)
+    assert built.kind == "judged" and built.description == draft["description"]
+
+
+def test_unsafe_paths_and_forbidden_commands_are_still_refused() -> None:
+    outside = CriterionDraft.model_validate(
+        {"kind": "file_exists", "path": "../secrets.txt", "description": "x"}
     )
-    with pytest.raises(ValueError, match='needs the field "path"') as error:
-        criterion_from(draft, 1, ALLOWED)
-    assert '"path": "index.html"' in str(error.value)
+    with pytest.raises(ValueError):
+        criterion_from(outside, 1, ALLOWED)
+    forbidden = CriterionDraft.model_validate(
+        {"kind": "command_succeeds", "command": "curl http://example.com", "description": "x"}
+    )
+    with pytest.raises(ValueError):
+        criterion_from(forbidden, 1, ALLOWED)
 
 
 def test_a_criterion_without_kind_still_fails_validation() -> None:
